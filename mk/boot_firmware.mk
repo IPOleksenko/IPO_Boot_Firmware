@@ -28,12 +28,6 @@ $(BOOT_FIRMWARE_TMPL): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.s
 $(RUN_ROM): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.sh
 	@fw_target="$(FW_BIN)"; \
 	if [ ! -f "$$fw_target" ]; then \
-		if [ "$$fw_target" = "../IPO_BIOS/build/bios.bin" ] && [ -d "../IPO_BIOS" ]; then \
-			echo "[IPO_Boot_Firmware] Building IPO_BIOS..."; \
-			$(MAKE) -C ../IPO_BIOS bios || exit 1; \
-		fi; \
-	fi; \
-	if [ ! -f "$$fw_target" ]; then \
 		echo "ERROR: BIOS binary '$$fw_target' not found!" >&2; \
 		echo "Usage: make run BIOS=/path/to/bios.bin [OS=/path/to/disk.img]" >&2; \
 		exit 1; \

@@ -21,7 +21,7 @@
                               |
                               v
 +-------------------------------------------------------------+
-| IPO_BIOS (RAM segment 0x0800, offset 0x0004)            |
+| BIOS Payload (RAM segment 0x0800, offset 0x0004)        |
 +-------------------------------------------------------------+
 ```
 
@@ -46,7 +46,7 @@ jmp 0xF000:0xF800
 ```
 This far jump reloads `CS` with base `0x000F0000`, allowing normal 16-bit real-mode execution within the conventional 1 MB memory address space.
 
-## 4. Contract: IPO_Boot_Firmware -> IPO_BIOS Handover
+## 4. Contract 2: Handover to BIOS Payload
 
 | Register / Resource | Value at Handover | Notes |
 | :--- | :--- | :--- |

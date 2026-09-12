@@ -373,7 +373,7 @@ vga_ac_data     db 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07
                 db 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F
                 db 0x0C, 0x00, 0x0F, 0x08, 0x00
 
-str_title       db "IPO_Boot_Firmware", 0
+str_title       db "IPO_BOOT_FW", 0, 0
 str_author      db "by IPOleksenko", 0
 str_line1       db "[IPO_Boot_Firmware] CPU reset vector (0xFFFF0) reached in 16-bit Real Mode", 0
 str_line2       db "[IPO_Boot_Firmware] System stack allocated at 0x0000:0x7000", 0
@@ -384,8 +384,8 @@ str_line6       db "[IPO_Boot_Firmware] Hardware diagnostics passed. Primary boo
 str_line7       db "[IPO_Boot_Firmware] Standalone mode: waiting for external BIOS payload...", 0
 str_line8       db "[IPO_Boot_Firmware] System halted.", 0
 
-msg_stub_serial db "[IPO_Boot_Firmware] Reset vector reached. IPO_BIOS reached! Hardware diagnostics passed.", 10
-                db "[IPO_Boot_Firmware] Standalone mode: waiting for external BIOS payload...", 10, 0
+msg_stub_serial db "[IPO_Boot_Firmware] Reset vector reached. BIOS payload entry reached! Hardware diagnostics passed.", 10
+                db "[IPO_Boot_Firmware] Standalone mode: waiting for external bios payload...", 10, 0
 msg_stub_halt   db "[IPO_Boot_Firmware] System halted.", 10, 0
 
 align 4

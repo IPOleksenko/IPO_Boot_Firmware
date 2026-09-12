@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROM="${1:-build/boot_firmware.bin}"
-EXPECTED="IPO_BIOS reached"
+EXPECTED="BIOS payload entry reached"
 TIMEOUT_SECS=5
 
 if [ ! -f "$ROM" ]; then
