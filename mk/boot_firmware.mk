@@ -16,7 +16,7 @@ $(BUILD)/stub_bios.bin: $(TESTS)/stub_bios.bin.asm $(INC)/contract.inc
 	@mkdir -p $(BUILD)
 	$(ASM) $(ASM_FLAGS) $(TESTS)/stub_bios.bin.asm -o $@
 
-# Standalone testable ROM: Boot_Firmware + embedded Stub BIOS
+# Standalone testable ROM: Boot_Firmware + embedded internal stub payload
 $(BOOT_FIRMWARE_BIN): $(BUILD)/init.bin $(BUILD)/reset.bin $(BUILD)/stub_bios.bin $(TOOLS)/build_rom.sh
 	$(TOOLS)/build_rom.sh $(ROMSIZE) $(FW_OFFSET) $(BUILD)/stub_bios.bin $(INIT_OFFSET) $(BUILD)/init.bin $(BUILD)/reset.bin $@
 
@@ -26,13 +26,9 @@ $(BOOT_FIRMWARE_TMPL): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.s
 
 # Run ROM: Builds complete ROM embedding the specified BIOS/BIOS
 $(RUN_ROM): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.sh
-	@if [ ! -f "$(FW_BIN)" ] && [ "$(FW_BIN)" = "../IPO_BIOS/build/bios.bin" ]; then \
-		echo "[IPO_Boot_Firmware] BIOS binary not found, building IPO_BIOS..."; \
-		$(MAKE) -C ../IPO_BIOS; \
-	fi
 	@if [ ! -f "$(FW_BIN)" ]; then \
 		echo "ERROR: BIOS binary '$(FW_BIN)' not found!" >&2; \
-		echo "Usage: make run BIOS=/path/to/bios.bin OS=/path/to/disk.img" >&2; \
+		echo "Usage: make run BIOS=/path/to/bios.bin [OS=/path/to/disk.img]" >&2; \
 		exit 1; \
 	fi
 	$(TOOLS)/build_rom.sh $(ROMSIZE) $(FW_OFFSET) $(FW_BIN) $(INIT_OFFSET) $(BUILD)/init.bin $(BUILD)/reset.bin $@
