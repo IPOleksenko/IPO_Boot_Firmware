@@ -1,38 +1,104 @@
 # IPO_Boot_Firmware
 
-Independent bare-metal x86 Boot Firmware (Reset Vector Initializer) for QEMU / PC-AT compatible machines.
+Independent bare-metal x86 Boot Firmware (Reset Vector Initializer) for QEMU and PC-AT compatible machines.
 
-## Architecture
+---
 
-- **Target Architecture**: x86 16-bit Real Mode
-- **Reset Vector**: Placed at physical `0xFFFFFFF0` (file offset `0x3FFF0` in 256KB ROM).
-- **Execution Flow**:
-  1. CPU resets at `CS:IP = F000:FFF0`.
-  2. Executes `jmp 0xF000:0xF800` to establish normal real-mode base `0xF0000`.
-  3. Initializes segment registers, disables interrupts, configures stack at `0x0000:0x7000`.
-  4. Initializes COM1 UART (`0x3F8`) and direct VGA text buffer (`0xB8000`).
-  5. Copies up to 32 KB of the `IPO_BIOS` payload from ROM (`0xF000:0x0000`) into RAM (`0x0800:0x0000`).
-  6. Validates the 4-byte signature `IPOF` (`0x464F5049`).
-  7. Transfers control to `IPO_BIOS` via `jmp 0x0800:0x0004` under Contract 2.
+## 📋 Architecture & Boot Flow
 
-## Build Commands
+`IPO_Boot_Firmware` serves as the root of trust and initial entry point for the bare-metal x86 boot process. It occupies the top of physical 32-bit address space (reset vector `0xFFFFFFF0`, aliased to `0xF000:0xFFF0` in real mode) within a 256 KB Flash ROM.
+
+```text
+CPU Hardware Reset (CS:IP = F000:FFF0)
+  │
+  ▼
+Jump to Real-Mode ROM Base (jmp 0xF000:0xF800)
+  │
+  ▼
+Low-Level Hardware Initialization
+  ├─ Real Mode segments established (DS=ES=0x0000, CS=0xF000)
+  ├─ System stack configured at 0x0000:0x7000
+  ├─ COM1 UART Serial initialized (115200 baud, 8N1)
+  └─ VGA text adapter configured (Mode 03h, 80x25 colour)
+  │
+  ▼
+Payload Relocation (Contract 1 -> Contract 2)
+  ├─ Copies 32 KB BIOS from ROM (0xF000:0000) to RAM (0x0800:0000)
+  ├─ Validates 4-byte magic signature: 'IPOF' (0x464F5049)
+  │
+  ▼
+Execution Handover (Contract 2)
+  └─ Transfers control via: jmp 0x0800:0004
+```
+
+---
+
+## 🛠️ Build Commands
 
 ```bash
-# Build ROM images
+# Compile Boot Firmware binaries and construct ROM images
 make
 
-# Run automated verification test in QEMU
+# Run automated headless verification tests in QEMU
 make test
 
-# Clean artifacts
+# Clean all build artifacts
 make clean
 ```
 
-## Generated Artifacts
+---
 
-- `build/boot_firmware.bin`: Complete 256 KB ROM image including embedded stub bios for isolated testing.
-- `build/boot_firmware_template.bin`: 256 KB ROM image with an empty bios payload slot (ready for integration with real `IPO_BIOS`).
+## 🚀 Emulation & Running (`make run`)
 
-## Documentation
+`make run` supports fully standalone operation or integration with external BIOS and OS images without hardcoded dependencies:
 
-See [docs/CONTRACT.md](docs/CONTRACT.md) for full interface, register states, and memory map specifications.
+### 1. Standalone Execution (No arguments)
+Runs Boot Firmware with internal diagnostics and hardware self-test:
+```bash
+make run
+```
+
+### 2. Single-Argument Invocations
+* **With BIOS only:**
+  ```bash
+  make run BIOS=/home/ipoleksenko/Project/IPO_OS/IPO_BIOS/build/bios.bin
+  ```
+
+* **With OS storage image only:**
+  ```bash
+  make run OS=/home/ipoleksenko/Project/IPO_OS/build/IPO_OS.img
+  ```
+
+### 3. Full Integration (BIOS + OS)
+Embeds the specified BIOS into the ROM and attaches the target OS drive:
+```bash
+make run BIOS=/home/ipoleksenko/Project/IPO_OS/IPO_BIOS/build/bios.bin OS=/home/ipoleksenko/Project/IPO_OS/build/IPO_OS.img
+```
+
+### 🔊 Audio Configuration
+By default, QEMU connects the PC Speaker emulation to PulseAudio/PipeWire (`AUDIO=pa`). You can customize the audio driver:
+```bash
+make run AUDIO=alsa ...   # Use ALSA
+make run AUDIO=sdl ...    # Use SDL audio
+make run AUDIO=none ...   # Disable audio connection
+```
+
+---
+
+## 📦 Generated Artifacts
+
+| File | Size | Description |
+| :--- | :--- | :--- |
+| `build/boot_firmware.bin` | 262,144 B | Complete 256 KB ROM with internal diagnostic payload for standalone testing |
+| `build/boot_firmware_template.bin` | 262,144 B | 256 KB ROM template with empty (0xFF) BIOS slot for external integration |
+| `build/boot_firmware_run.bin` | 262,144 B | Dynamically generated ROM embedding the specified external BIOS |
+| `build/init.bin` | ~600 B | Assembled early initialization code (mapped to `0xF000:0xF800`) |
+| `build/reset.bin` | 16 B | Hardware reset vector code (mapped to `0xFFFF:0x0000` / `0xF000:0xFFF0`) |
+
+---
+
+## 📖 Specifications & Contracts
+
+See [docs/CONTRACT.md](docs/CONTRACT.md) for complete technical specifications:
+- **Contract 1**: Hardware Reset Vector State & Geometry
+- **Contract 2**: Handover to `IPO_BIOS` (`CS:IP = 0x0800:0x0004`, magic `'IPOF'`)
