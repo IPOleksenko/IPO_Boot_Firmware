@@ -44,7 +44,14 @@ ASM_FLAGS := -f bin -I$(INC) -I$(SRC)
 # BIOS / BIOS binary to embed into ROM (optional: make run BIOS=/path/to/bios.bin)
 BIOS     ?=
 FW       ?= $(BIOS)
-FW_BIN   ?= $(FW)
+BIOS ?= $(FW)
+FW_BIN   ?= $(BIOS)
+
+ifeq ($(FW_BIN),1)
+FW_BIN := ../IPO_BIOS/build/bios.bin
+else ifeq ($(FW_BIN),default)
+FW_BIN := ../IPO_BIOS/build/bios.bin
+endif
 
 # Target OS storage media (optional: make run OS=/path/to/disk.img)
 OS       ?=
