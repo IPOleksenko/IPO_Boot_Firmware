@@ -61,3 +61,4 @@ This far jump reloads `CS` with base `0x000F0000`, allowing normal 16-bit real-m
 ## 5. Verification & Testing
 - `make`: Compiles `build/boot_firmware.bin` (standalone test image with embedded stub bios) and `build/boot_firmware_template.bin` (image with empty bios slot for system integration).
 - `make test`: Executes QEMU headless with `-bios build/boot_firmware.bin -display none -serial stdio` and verifies that the bios stub receives control and logs to COM1.
+

@@ -194,3 +194,4 @@ msg_copying     db "[IPO_Boot_Firmware] Copying BIOS from ROM (0xF000:0000) to R
 msg_fw_ok       db "[IPO_Boot_Firmware] BIOS magic 'IPOF' validated. Jumping to 0x0800:0000...", 10, 0
 msg_fw_invalid  db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
 msg_halted      db "[IPO_Boot_Firmware] System halted.", 10, 0
+
