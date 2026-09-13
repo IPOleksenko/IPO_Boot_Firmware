@@ -37,7 +37,7 @@ $(BOOT_FIRMWARE_TMPL): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.s
 	$(TOOLS)/build_rom.sh $(ROMSIZE) $(FW_OFFSET) "" $(INIT_OFFSET) $(BUILD)/init.bin $(BUILD)/reset.bin $@
 
 # Run ROM: Builds complete ROM embedding the specified BIOS/BIOS
-$(RUN_ROM): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.sh
+$(RUN_ROM): $(BUILD)/init.bin $(BUILD)/reset.bin $(TOOLS)/build_rom.sh $(FW_BIN)
 	@fw_target="$(FW_BIN)"; \
 	if [ ! -f "$$fw_target" ]; then \
 		echo "ERROR: BIOS binary '$$fw_target' not found!" >&2; \
