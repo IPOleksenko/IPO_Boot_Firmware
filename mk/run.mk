@@ -20,7 +20,7 @@ endif
 else
 	@echo "================================================================="
 	@echo "[IPO_Boot_Firmware] Launching QEMU with Boot Firmware (standalone)"
-	@echo "[IPO_Boot_Firmware] Tip: To embed a BIOS and boot an OS, use:"
+	@echo "[IPO_Boot_Firmware] Tip: To embed a bios payload and boot an OS, use:"
 	@echo "[IPO_Boot_Firmware]      make run BIOS=path/to/fw.bin [OS=path/to/os.img]"
 	@echo "================================================================="
 endif

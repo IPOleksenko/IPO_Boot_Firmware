@@ -11,4 +11,4 @@ include mk/clean.mk
 
 all: boot_firmware
 
-.PHONY: all boot_firmware run test clean
+.PHONY: all boot_firmware run clean
