@@ -43,15 +43,12 @@ $(FW_STAMP):
 	@touch $@
 
 # Single unified Boot Firmware binary for physical hardware and emulation
-$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(TOOLS)/build_rom.sh $(CONFIG_STAMP) $(FW_STAMP) $(FW_PAYLOAD)
+$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(TOOLS)/build_rom.py $(CONFIG_STAMP) $(FW_STAMP) $(FW_PAYLOAD)
 	@mkdir -p $(BUILD)
 	@if [ ! -f "$(FW_PAYLOAD)" ]; then \
 		echo "ERROR: BIOS payload '$(FW_PAYLOAD)' not found!" >&2; \
 		exit 1; \
 	fi; \
-	$(TOOLS)/build_rom.sh "$(FLASH_SIZE)" "$(FW_PAYLOAD)" $(BIN)/init.bin $(BIN)/reset.bin $@
+	$(TOOLS)/build_rom.py "$(FLASH_SIZE)" "$(FW_PAYLOAD)" $(BIN)/init.bin $(BIN)/reset.bin $@
 
-# Alias for backwards compatibility
-spi-flash: $(BOOT_FIRMWARE_BIN)
-
-.PHONY: boot_firmware spi-flash
+.PHONY: boot_firmware
