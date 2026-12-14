@@ -123,7 +123,7 @@ def main():
     else:
         print(f"[build_rom] No BIOS binary provided; leaving bank slot as 0xFF")
 
-    # Place 16-bit bootblock and patch IPORST01 descriptor
+    # Place 16-bit bootblock and patch 'IPORST  ' descriptor
     if not os.path.isfile(args.init_bin):
         print(f"ERROR: Init binary '{args.init_bin}' not found!", file=sys.stderr)
         sys.exit(1)
@@ -135,9 +135,9 @@ def main():
         print(f"ERROR: Bootblock init ({init_size} bytes) overflows 8 KiB slot (max {max_init_size} bytes)!", file=sys.stderr)
         sys.exit(1)
 
-    hdr_idx = init_data.find(b"IPORST01")
+    hdr_idx = init_data.find(b"IPORST  ")
     if hdr_idx < 0:
-        print("ERROR: init.bin missing 'IPORST01' patch header!", file=sys.stderr)
+        print("ERROR: init.bin missing 'IPORST  ' patch header!", file=sys.stderr)
         sys.exit(1)
     struct.pack_into("<IIII", init_data, hdr_idx + 8,
                      romstage_paddr, romstage_size, fw_ext_paddr, fw_ext_size)

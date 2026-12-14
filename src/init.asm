@@ -13,7 +13,7 @@ boot_firmware_init:
 
     align 16
 romstage_patch_hdr:
-    db      "IPORST01"                  ; +0:  8 B marker patched by build_rom.py
+    db      "IPORST  "                  ; +0:  8 B marker patched by build_rom.py
     dd      0                           ; +8:  romstage physical base (32-bit XIP in flash)
     dd      0                           ; +12: romstage size (B)
     dd      0                           ; +16: extended bios physical base (0 = in bank)
