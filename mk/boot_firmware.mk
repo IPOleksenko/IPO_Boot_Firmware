@@ -14,35 +14,35 @@ INIT_SRCS := $(SRC)/init.asm \
 
 boot_firmware: $(BOOT_FIRMWARE_BIN)
 
-$(BIN)/init.bin: $(INIT_SRCS)
+$(BIN)/init.bin: $(INIT_SRCS) FORCE
 	@mkdir -p $(BIN)
 	$(ASM) $(ASM_FLAGS) $(SRC)/init.asm -o $@
 
-$(BIN)/reset.bin: $(SRC)/reset.asm $(INC)/contract.inc
+$(BIN)/reset.bin: $(SRC)/reset.asm $(INC)/contract.inc FORCE
 	@mkdir -p $(BIN)
 	$(ASM) $(ASM_FLAGS) $(SRC)/reset.asm -o $@
 
-$(BIN)/payload.bin: $(SRC)/payload.asm $(INC)/contract.inc $(SRC)/assets/vga_dac.bin $(SRC)/assets/font8x16.bin
+$(BIN)/payload.bin: $(SRC)/payload.asm $(INC)/contract.inc $(SRC)/assets/vga_dac.bin $(SRC)/assets/font8x16.bin FORCE
 	@mkdir -p $(BIN)
 	$(ASM) $(ASM_FLAGS) $(SRC)/payload.asm -o $@
 
 # 32-bit Flash-XIP romstage objects
-$(BIN)/romstage_entry.o: $(SRC)/romstage_entry.asm
+$(BIN)/romstage_entry.o: $(SRC)/romstage_entry.asm FORCE
 	@mkdir -p $(BIN)
 	$(ASM) $(ASM_ELF_FLAGS) $< -o $@
 
-$(BIN)/romstage.o: $(SRC)/romstage.c $(SRC)/romstage_hw.h
+$(BIN)/romstage.o: $(SRC)/romstage.c $(SRC)/romstage_hw.h FORCE
 	@mkdir -p $(BIN)
 	$(CC) $(ROMSTAGE_CFLAGS) -std=gnu11 -c $< -o $@
 
-$(BIN)/romstage_mrc.o: $(SRC)/romstage_mrc.c $(SRC)/romstage_hw.h
+$(BIN)/romstage_mrc.o: $(SRC)/romstage_mrc.c $(SRC)/romstage_hw.h FORCE
 	@mkdir -p $(BIN)
 	$(CC) $(ROMSTAGE_CFLAGS) -std=gnu11 -c $< -o $@
 
-$(BIN)/romstage.elf: $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o $(SRC)/romstage.ld
+$(BIN)/romstage.elf: $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o $(SRC)/romstage.ld FORCE
 	$(LD) -m elf_i386 --oformat elf32-i386 -T $(SRC)/romstage.ld --defsym ROMSTAGE_BASE=$(ROMSTAGE_BASE) -nostdlib -o $@ $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o
 
-$(BIN)/romstage.bin: $(BIN)/romstage.elf
+$(BIN)/romstage.bin: $(BIN)/romstage.elf FORCE
 	$(OBJCOPY) -O binary $< $@
 	@if [ $$(size $< | awk 'NR==2 {print $$2 + $$3}') -ne 0 ]; then \
 		echo "ERROR: romstage has non-zero .data/.bss (must be pure Flash-XIP)!" >&2; \
@@ -50,23 +50,10 @@ $(BIN)/romstage.bin: $(BIN)/romstage.elf
 		exit 1; \
 	fi
 
-# Rebuild when FLASH_SIZE changes
-CONFIG_STAMP := $(BIN)/.size_$(FLASH_SIZE)
-$(CONFIG_STAMP):
-	@mkdir -p $(BIN)
-	@rm -f $(BIN)/.size_*
-	@touch $@
-
-# Rebuild when bios payload changes
 FW_PAYLOAD := $(if $(BIOS),$(BIOS),$(BIN)/payload.bin)
-FW_STAMP := $(BIN)/.fw_$(subst /,-,$(subst .,-,$(FW_PAYLOAD)))
-$(FW_STAMP):
-	@mkdir -p $(BIN)
-	@rm -f $(BIN)/.fw_*
-	@touch $@
 
 # Final flash image
-$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py $(CONFIG_STAMP) $(FW_STAMP) $(FW_PAYLOAD)
+$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py $(FW_PAYLOAD) FORCE
 	@mkdir -p $(BUILD)
 	@if [ ! -f "$(FW_PAYLOAD)" ]; then \
 		echo "ERROR: BIOS payload '$(FW_PAYLOAD)' not found!" >&2; \
@@ -74,4 +61,6 @@ $(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOO
 	fi; \
 	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" "$(FW_PAYLOAD)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin
 
-.PHONY: boot_firmware
+FORCE:
+
+.PHONY: boot_firmware FORCE

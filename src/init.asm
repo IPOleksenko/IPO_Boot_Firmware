@@ -13,7 +13,7 @@ boot_firmware_init:
 
     align 16
 romstage_patch_hdr:
-    db      "IPORST  "                  ; +0:  8 B marker patched by build_rom.py
+    db      "IPORST", 0, 0              ; +0:  8 B marker patched by build_rom.py
     dd      0                           ; +8:  romstage physical base (32-bit XIP in flash)
     dd      0                           ; +12: romstage size (B)
     dd      0                           ; +16: extended bios physical base (0 = in bank)
@@ -75,7 +75,7 @@ boot_firmware_boot_start:
 .cpu_32plus_start:
     mov     ebp, edx                    ; Save reset signature in EBP[15:0]
 
-    ; Map 0xF0000-0xFFFFF back to flash ROM on warm reset
+    ; Map 0xF0000-0xFFFFF back to flash ROM on warm reset (exact Intel PAM0 families)
     mov     eax, HOST_BRIDGE_PCI_ADDR
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
@@ -84,9 +84,65 @@ boot_firmware_boot_start:
     cmp     ax, 0x8086
     jne     .pam_warm_reset_done
     shr     eax, 16
-    cmp     ax, 0x2500
-    jae     .pam_warm_reset_q35
+    ; Legacy 430/440/810/815/845/850/865/875/E7500 -> PAM0 at 0x59
+    cmp     ax, 0x1237
+    je      .pam_warm_reset_59
+    cmp     ax, 0x1250
+    je      .pam_warm_reset_59
+    cmp     ax, 0x1130
+    je      .pam_warm_reset_59
+    cmp     ax, 0x1A30
+    je      .pam_warm_reset_59
+    cmp     ax, 0x2530
+    je      .pam_warm_reset_59
+    cmp     ax, 0x2540
+    je      .pam_warm_reset_59
+    cmp     ax, 0x2570
+    je      .pam_warm_reset_59
+    cmp     ax, 0x2578
+    je      .pam_warm_reset_59
+    cmp     ax, 0x7030
+    je      .pam_warm_reset_59
+    cmp     ax, 0x7100
+    je      .pam_warm_reset_59
+    cmp     ax, 0x7120
+    jb      .chk_wr_440
+    cmp     ax, 0x7124
+    jbe     .pam_warm_reset_59
+.chk_wr_440:
+    cmp     ax, 0x7180
+    jb      .chk_wr_9xx
+    cmp     ax, 0x71A2
+    jbe     .pam_warm_reset_59
+.chk_wr_9xx:
+    ; Intel 915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 (0x2580..0x2FFF) -> PAM0 at 0x90
+    cmp     ax, 0x2580
+    jb      .chk_wr_core
+    cmp     ax, 0x2FFF
+    jbe     .pam_warm_reset_90
+.chk_wr_core:
+    ; Intel Core/Sandy..Comet Lake host bridges -> PAM0 at 0x80
+    mov     bx, ax
+    and     bx, 0xFF00
+    cmp     bx, 0x0100
+    je      .pam_warm_reset_80
+    cmp     bx, 0x0600
+    je      .pam_warm_reset_80
+    cmp     bx, 0x0C00
+    je      .pam_warm_reset_80
+    cmp     bx, 0x1600
+    je      .pam_warm_reset_80
+    cmp     bx, 0x1900
+    je      .pam_warm_reset_80
+    cmp     bx, 0x3E00
+    je      .pam_warm_reset_80
+    cmp     bx, 0x5900
+    je      .pam_warm_reset_80
+    cmp     bx, 0x9B00
+    je      .pam_warm_reset_80
+    jmp     .pam_warm_reset_done
 
+.pam_warm_reset_59:
     mov     eax, 0x80000058
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
@@ -96,7 +152,17 @@ boot_firmware_boot_start:
     out     dx, al
     jmp     .pam_warm_reset_done
 
-.pam_warm_reset_q35:
+.pam_warm_reset_80:
+    mov     eax, 0x80000080
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA         ; PAM0 at 0x80
+    in      al, dx
+    and     al, 0xCF
+    out     dx, al
+    jmp     .pam_warm_reset_done
+
+.pam_warm_reset_90:
     mov     eax, 0x80000090
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
@@ -148,12 +214,13 @@ boot_firmware_boot_start:
     mov     dword [es:CAR_HANDOFF_OFF + HO_OFF_SPD_DIMMS], 0
     mov     dword [es:CAR_HANDOFF_OFF + HO_OFF_MRC_FLAGS], 0
 
-    ; Enter 32-bit flat protected mode for Flash-XIP romstage
-    lgdt    [cs:boot_gdt_desc]
+    ; Enter 32-bit flat protected mode for Flash-XIP romstage (4 GiB upper alias).
+    ; o32 is mandatory so GDTR.base loads all 32 bits (0xFFFFxxxx) instead of 24 bits.
+    o32 lgdt [cs:boot_gdt_desc]
     mov     eax, cr0
     or      eax, 1
     mov     cr0, eax
-    jmp     dword 0x0008:(0x000F0000 + .pm32_entry)
+    jmp     dword 0x0008:(0xFFFF0000 + .pm32_entry)
 
 [BITS 32]
 .pm32_entry:
@@ -165,7 +232,7 @@ boot_firmware_boot_start:
     mov     gs, ax
     mov     esp, CAR_STACK32_TOP
 
-    mov     eax, [0x000F0000 + romstage_patch_hdr + 8]
+    mov     eax, [0xFFFF0000 + romstage_patch_hdr + 8]
     test    eax, eax
     jz      .skip_romstage
     push    dword CAR_HANDOFF_PADDR
@@ -175,15 +242,24 @@ boot_firmware_boot_start:
 
     ; Stage extended bios payload (> 56 KiB) from flash if present
     xor     ebx, ebx                    ; EBX = fw_ext_staged (0/1)
-    mov     esi, [0x000F0000 + romstage_patch_hdr + 16]
-    mov     ecx, [0x000F0000 + romstage_patch_hdr + 20]
+    mov     esi, [0xFFFF0000 + romstage_patch_hdr + 16]
+    mov     ecx, [0xFFFF0000 + romstage_patch_hdr + 20]
     test    esi, esi
     jz      .no_ext_fw
     test    ecx, ecx
     jz      .no_ext_fw
+    cmp     ecx, 0x00010000
+    ja      .no_ext_fw
+    mov     edx, ecx
     mov     edi, 0x00020000
     cld
     rep     movsb
+    mov     ecx, 0x00010000
+    sub     ecx, edx
+    jbe     .ext_zero_done
+    xor     eax, eax
+    rep     stosb
+.ext_zero_done:
     mov     ebx, 1
 .no_ext_fw:
 
@@ -232,13 +308,13 @@ boot_firmware_boot_start:
     pop     ecx
     pop     dx
     pop     bx
-    pop     ax
+    pop     ax                          ; AH = cpu_bits (32 or 64)
 
+    push    ax
     mov     ax, BOOT_FIRMWARE_SEG
     mov     ds, ax
 
     ; Clear scratch RAM (0x0000:0x0500-0x05FF) and write handoff fields
-    push    ax
     xor     ax, ax
     mov     es, ax
     mov     di, 0x0500
@@ -282,6 +358,13 @@ boot_16bit_fallback:
     mov     word [es:SCRATCH_TOTAL_RAM + 2], 0x0010     ; 1 MiB conventional RAM assumption
     mov     byte [es:SCRATCH_CPU_BITS], 16
 
+    ; Probe COM1 scratchpad (0x3FF) before initializing UART
+    mov     dx, COM1_PORT + 7
+    mov     al, 0xA5
+    out     dx, al
+    in      al, dx
+    cmp     al, 0xA5
+    jne     .skip_16bit_com1
     ; Initialize COM1 UART (0x3F8, 115200 8N1) using pure 16-bit ops
     mov     dx, COM1_PORT + 1
     xor     al, al
@@ -304,6 +387,7 @@ boot_16bit_fallback:
     mov     dx, COM1_PORT + 4
     mov     al, 0x0B
     out     dx, al
+.skip_16bit_com1:
 
     mov     ax, BOOT_FIRMWARE_SEG
     mov     ds, ax
@@ -314,16 +398,20 @@ boot_16bit_fallback:
     call    serial_print
     call    vga_print
 
+    ; Refuse to jump into un-staged >56 KiB extended bios on 16-bit CPUs
+    cmp     word [cs:romstage_patch_hdr + 16], 0
+    jne     .ext_fw_16bit_err
+    cmp     word [cs:romstage_patch_hdr + 18], 0
+    jne     .ext_fw_16bit_err
     xor     bx, bx                      ; fw_ext_staged = 0
     jmp     shadow_and_boot
-
-halt_system:
-    mov     si, msg_halted
+.ext_fw_16bit_err:
+    mov     si, msg_ext_16bit_err
     call    serial_print
     call    vga_print
-.loop:
+.halt_16bit_err:
     hlt
-    jmp     .loop
+    jmp     .halt_16bit_err
 
 ; 16-bit Real Mode COM1 output
 serial_tx_char:
@@ -332,14 +420,17 @@ serial_tx_char:
     push    cx
     mov     ah, al
     mov     dx, COM1_PORT + 5
+    in      al, dx
+    cmp     al, 0xFF
+    je      .tx_done
     mov     cx, 0xFFFF
 .wait_empty:
-    in      al, dx
     test    al, 0x20
     jnz     .send_byte
     dec     cx
-    jnz     .wait_empty
-    jmp     .tx_done
+    jz      .tx_done
+    in      al, dx
+    jmp     .wait_empty
 .send_byte:
     mov     al, ah
     mov     dx, COM1_PORT
@@ -402,6 +493,10 @@ vga_print:
     je      .newline
     mov     ah, 0x0F
     stosw
+    ; Clamp VGA text cursor within 80x25 buffer (4000 bytes)
+    cmp     di, 4000
+    jb      .loop
+    xor     di, di
     jmp     .loop
 
 .newline:
@@ -411,6 +506,10 @@ vga_print:
     div     bx
     inc     ax
     mul     bx
+    cmp     ax, 4000
+    jb      .nl_ok
+    xor     ax, ax
+.nl_ok:
     mov     di, ax
     jmp     .loop
 
@@ -435,22 +534,17 @@ vga_print:
 align 8
 boot_gdt:
     dq 0x0000000000000000               ; 0x00: null
-    dq 0x00CF9A000000FFFF               ; 0x08: 32-bit code (base=0, limit=4 GiB)
-    dq 0x00CF92000000FFFF               ; 0x10: 32-bit data (base=0, limit=4 GiB)
-    dq 0x00009A0F0000FFFF               ; 0x18: 16-bit code (base=0x000F0000, limit=64 KiB)
-    dq 0x000092000000FFFF               ; 0x20: 16-bit data (base=0, limit=64 KiB)
+    dq 0x00CF9B000000FFFF               ; 0x08: 32-bit code (base=0, limit=4 GiB, A=1 for RO flash/strict CPUs)
+    dq 0x00CF93000000FFFF               ; 0x10: 32-bit data (base=0, limit=4 GiB, A=1)
+    dq 0xFF009BFF0000FFFF               ; 0x18: 16-bit code (base=0xFFFF0000, limit=64 KiB, A=1)
+    dq 0x000093000000FFFF               ; 0x20: 16-bit data (base=0, limit=64 KiB, A=1)
 boot_gdt_end:
 
 boot_gdt_desc:
     dw (boot_gdt_end - boot_gdt - 1)
-    dd (0x000F0000 + boot_gdt)
+    dd (0xFFFF0000 + boot_gdt)
 
 msg_banner          db "[IPO_Boot_Firmware] Hardware initialized. Shadowing bios...", 10, 0
 msg_copying         db "[IPO_Boot_Firmware] Shadowing ROM segment 0xF000 to DRAM...", 10, 0
-msg_shadow_ok       db "[IPO_Boot_Firmware] Shadow RAM locked (read-only). PAM verified.", 10, 0
-msg_fw_ok           db "[IPO_Boot_Firmware] BIOS magic validated. Jumping to 0xF000:000C", 10, 0
-msg_fw_invalid      db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
 msg_cpu_16bit       db "[IPO_Boot_Firmware] 16-bit CPU detected. Bypassing 32-bit CAR/romstage.", 10, 0
-msg_halted          db "[IPO_Boot_Firmware] System halted.", 10, 0
-magic_bios      db "IPO_BIOS", 0, 0, 0, 0
-magic_boot_firmware       db "IPO_BOOT_FW", 0
+msg_ext_16bit_err    db "[IPO_Boot_Firmware] ERROR: Extended >56 KiB bios unsupported on 16-bit CPU.", 10, 0

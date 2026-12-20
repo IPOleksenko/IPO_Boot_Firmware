@@ -24,7 +24,10 @@ def parse_size(val):
 
     s_upper = s.upper()
     multipliers = [
-        ("GIB", 1024**3), ("MIB", 1024**2), ("KIB", 1024), ("B", 1),
+        ("GIB", 1024**3), ("MIB", 1024**2), ("KIB", 1024),
+        ("GB", 1024**3), ("MB", 1024**2), ("KB", 1024),
+        ("G", 1024**3), ("M", 1024**2), ("K", 1024),
+        ("B", 1),
     ]
     for suffix, mult in multipliers:
         if s_upper.endswith(suffix):
@@ -59,6 +62,9 @@ def main():
         sys.exit(1)
     if flash_size < 65536:
         print(f"ERROR: FLASH_SIZE must be at least 64KiB, got {flash_size} B", file=sys.stderr)
+        sys.exit(1)
+    if flash_size > 0x100000000 or (flash_size & (flash_size - 1)) != 0:
+        print(f"ERROR: FLASH_SIZE ({flash_size}) must be a power of 2 <= 4 GiB!", file=sys.stderr)
         sys.exit(1)
     if flash_size % 16 != 0:
         print(f"ERROR: FLASH_SIZE ({flash_size}) must be 16-byte aligned!", file=sys.stderr)
@@ -123,7 +129,7 @@ def main():
     else:
         print(f"[build_rom] No BIOS binary provided; leaving bank slot as 0xFF")
 
-    # Place 16-bit bootblock and patch 'IPORST  ' descriptor
+    # Place 16-bit bootblock and patch 'IPORST\0\0' descriptor
     if not os.path.isfile(args.init_bin):
         print(f"ERROR: Init binary '{args.init_bin}' not found!", file=sys.stderr)
         sys.exit(1)
@@ -135,9 +141,9 @@ def main():
         print(f"ERROR: Bootblock init ({init_size} bytes) overflows 8 KiB slot (max {max_init_size} bytes)!", file=sys.stderr)
         sys.exit(1)
 
-    hdr_idx = init_data.find(b"IPORST  ")
+    hdr_idx = init_data.find(b"IPORST\x00\x00")
     if hdr_idx < 0:
-        print("ERROR: init.bin missing 'IPORST  ' patch header!", file=sys.stderr)
+        print("ERROR: init.bin missing 'IPORST\\x00\\x00' patch header!", file=sys.stderr)
         sys.exit(1)
     struct.pack_into("<IIII", init_data, hdr_idx + 8,
                      romstage_paddr, romstage_size, fw_ext_paddr, fw_ext_size)

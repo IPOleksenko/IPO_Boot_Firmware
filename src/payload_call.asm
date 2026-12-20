@@ -1,10 +1,16 @@
-; Shadow bios into 0xF0000-0xFFFFF DRAM, validate header, and jump.
+; Shadow bios into 0xF0000-0xFFFFF DRAM, lock PAM0 read-only, validate
+; header, and jump to 0xF000:0x000C.
+; Runs entirely from low RAM (0x0000:0x0600) after PAM0 switches so both
+; <=56 KiB bank payloads and >56 KiB extended payloads work safely even when
+; 0xF000:0xE000..0xFFEF no longer holds the bootblock.
 ; Input: BX = 1 if >56 KiB payload is already staged at 0x2000:0000,
-;        BX = 0 to copy the 56 KiB bank from 0xF000:0000..0xDFFF.
+;        BX = 0 to stage the top 64 KiB (-16 B reset vector) from ROM.
 
 SHADOW_STAGE_SEG    equ 0x2000      ; Staging buffer (0x20000-0x2FFFF)
 SHADOW_TRAMP_SEG    equ 0x0000
 SHADOW_TRAMP_OFF    equ 0x0600      ; Low-RAM trampoline outside 0xF0000-0xFFFFF
+
+%define TRAMP_ADDR(lbl) (SHADOW_TRAMP_OFF + ((lbl) - shadow_trampoline))
 
 shadow_and_boot:
     push    bx
@@ -16,27 +22,31 @@ shadow_and_boot:
     test    bx, bx
     jnz     .stage_ready
 
-    ; Zero upper 8 KiB of staging buffer (0xF000:0xE000..0xFFFF)
+    ; Copy 56 KiB payload + 8 KiB bootblock (64 KiB - 16 B) from ROM to staging DRAM
     cld
-    mov     ax, SHADOW_STAGE_SEG
-    mov     es, ax
-    mov     di, 0xE000
-    mov     cx, 4096
-    xor     ax, ax
-    rep     stosw
-
-    ; Copy 56 KiB bios bank (0xF000:0000..0xDFFF) to staging DRAM
     mov     ax, BOOT_FIRMWARE_SEG
     mov     ds, ax
     mov     ax, SHADOW_STAGE_SEG
     mov     es, ax
     xor     si, si
     xor     di, di
-    mov     cx, FW_BANK_COPY_WORDS
+    xor     ax, ax
+    mov     ds, ax
+    mov     cl, [SCRATCH_CPU_BITS]
+    mov     ax, BOOT_FIRMWARE_SEG
+    mov     ds, ax
+    cmp     cl, 32
+    jb      .stage_copy16
+    mov     cx, (FW_COPY_WORDS - 8) / 2
+    rep     movsd
+    jmp     short .stage_ready
+.stage_copy16:
+    mov     cx, FW_COPY_WORDS - 8
     rep     movsw
 
 .stage_ready:
-    ; Relocate trampoline below 0xF0000 before switching PAM0
+    ; Relocate trampoline + post-shadow verification below 0xF0000 before switching PAM0
+    cld
     mov     ax, BOOT_FIRMWARE_SEG
     mov     ds, ax
     xor     ax, ax
@@ -51,23 +61,104 @@ shadow_and_boot:
     jmp     SHADOW_TRAMP_SEG:SHADOW_TRAMP_OFF
 
 shadow_trampoline:
-    ; Program PAM0 only on supported 0x8086 host bridges
+    ; Preserve BX (fw_ext_staged) so non-Intel host bridges also copy staged >56 KiB payload.
+    mov     [0x0502], bx
+
+    ; Program PAM0 only on supported 0x8086 host bridges (keeps 8086/286 path 16-bit safe)
     mov     ax, [SCRATCH_HOST_VID]
     cmp     ax, 0x8086
-    jne     .enter_shadow
+    jne     .non_intel_shadow
     mov     ax, [SCRATCH_HOST_DID]
     test    ax, ax
-    jz      .enter_shadow
-    cmp     ax, 0x2500
-    jae     .q35_pam
+    jz      .non_intel_shadow
 
-    mov     esi, HOST_BRIDGE_PCI_ADDR + (HOST_PAM0_STD & 0xFC)
-    mov     bp, PCI_CONFIG_DATA + (HOST_PAM0_STD & 0x03)
+    ; Legacy Intel chipsets (430/440/810/815/845/850/865/875/E7500) -> PAM0 at 0x59
+    cmp     ax, 0x1237
+    je      .std_pam
+    cmp     ax, 0x1250
+    je      .std_pam
+    cmp     ax, 0x1130
+    je      .std_pam
+    cmp     ax, 0x1A30
+    je      .std_pam
+    cmp     ax, 0x2530
+    je      .std_pam
+    cmp     ax, 0x2540
+    je      .std_pam
+    cmp     ax, 0x2570
+    je      .std_pam
+    cmp     ax, 0x2578
+    je      .std_pam
+    cmp     ax, 0x7030
+    je      .std_pam
+    cmp     ax, 0x7100
+    je      .std_pam
+    cmp     ax, 0x7120
+    jb      .chk_pam_440
+    cmp     ax, 0x7124
+    jbe     .std_pam
+.chk_pam_440:
+    cmp     ax, 0x7180
+    jb      .chk_pam_9xx
+    cmp     ax, 0x71A2
+    jbe     .std_pam
+.chk_pam_9xx:
+    ; Intel 915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 (0x2580..0x2FFF) -> PAM0 at 0x90
+    cmp     ax, 0x2580
+    jb      .chk_pam_core
+    cmp     ax, 0x2FFF
+    jbe     .q35_pam
+.chk_pam_core:
+    ; Intel Core/Sandy..Comet Lake host bridges -> PAM0 at 0x80
+    mov     di, ax
+    and     di, 0xFF00
+    cmp     di, 0x0100
+    je      .core_pam
+    cmp     di, 0x0600
+    je      .core_pam
+    cmp     di, 0x0C00
+    je      .core_pam
+    cmp     di, 0x1600
+    je      .core_pam
+    cmp     di, 0x1900
+    je      .core_pam
+    cmp     di, 0x3E00
+    je      .core_pam
+    cmp     di, 0x5900
+    je      .core_pam
+    cmp     di, 0x9B00
+    je      .core_pam
+    jmp     short .non_intel_shadow
+
+.core_pam:
+    mov     esi, HOST_BRIDGE_PCI_ADDR + 0x80
+    mov     bp, PCI_CONFIG_DATA
     jmp     short .enable_rw
+
+.non_intel_shadow:
+    ; If extended >56 KiB payload was staged to 0x2000:0000 on a non-Intel chipset,
+    ; attempt copying it into writable 0xF000:0000 before magic check.
+    cmp     word [0x0502], 0
+    je      .enter_shadow
+    cld
+    mov     ax, SHADOW_STAGE_SEG
+    mov     ds, ax
+    mov     ax, FW_SHADOW_SEG
+    mov     es, ax
+    xor     si, si
+    xor     di, di
+    mov     cx, FW_COPY_WORDS - 8
+    rep     movsw
+    jmp     short .enter_shadow
 
 .q35_pam:
     mov     esi, HOST_BRIDGE_PCI_ADDR + (HOST_PAM0_EXT & 0xFC)
     mov     bp, PCI_CONFIG_DATA + (HOST_PAM0_EXT & 0x03)
+    jmp     short .enable_rw
+
+.std_pam:
+    mov     esi, HOST_BRIDGE_PCI_ADDR + (HOST_PAM0_STD & 0xFC)
+    mov     bp, PCI_CONFIG_DATA + (HOST_PAM0_STD & 0x03)
 
 .enable_rw:
     ; Enable DRAM read/write in PAM0 while preserving low nibble
@@ -81,19 +172,32 @@ shadow_trampoline:
     or      al, PAM_RW
     out     dx, al
 
+    ; Preserve PCI config address across rep movsw (which clobbers SI/ESI[15:0])
+    push    esi
+
     ; Copy 64 KiB minus 16 B reset vector into shadow DRAM (0xF000:0000)
     cld
+    xor     ax, ax
+    mov     ds, ax
+    mov     cl, [SCRATCH_CPU_BITS]
     mov     ax, SHADOW_STAGE_SEG
     mov     ds, ax
     mov     ax, FW_SHADOW_SEG
     mov     es, ax
     xor     si, si
     xor     di, di
+    cmp     cl, 32
+    jb      .shadow_copy16
+    mov     cx, (FW_COPY_WORDS - 8) / 2
+    rep     movsd
+    jmp     short .shadow_copy_done
+.shadow_copy16:
     mov     cx, FW_COPY_WORDS - 8
     rep     movsw
+.shadow_copy_done:
 
-    ; Lock shadow DRAM read-only (PAM_RE)
-    mov     eax, esi
+    ; Restore PCI config address and lock shadow DRAM read-only (PAM_RE)
+    pop     eax
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, bp
@@ -101,48 +205,191 @@ shadow_trampoline:
     or      al, PAM_RE
     out     dx, al
 
-.enter_shadow:
-    mov     ax, BOOT_FIRMWARE_SEG
+    ; Read back PAM0 and verify bits [5:4] == PAM_RE
+    in      al, dx
+    and     al, 0x30
+    cmp     al, PAM_RE
+    je      .enter_shadow
+    xor     ax, ax
     mov     ds, ax
-    jmp     BOOT_FIRMWARE_SEG:shadow_resume
-shadow_trampoline_end:
+    mov     si, TRAMP_ADDR(tramp_msg_pam_fail)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
+    jmp     short .tramp_halt
 
-shadow_resume:
-    mov     si, msg_shadow_ok
-    call    serial_print
-    call    vga_print
+.enter_shadow:
+    xor     ax, ax
+    mov     ds, ax
+    mov     si, TRAMP_ADDR(tramp_msg_shadow_ok)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
 
     ; Check 12 B bios magic signature at 0xF000:0x0000
     mov     ax, FW_SHADOW_SEG
     mov     es, ax
     cld
-    mov     si, magic_bios
+    mov     si, TRAMP_ADDR(tramp_magic_bios)
     xor     di, di
     mov     cx, 12
     repe    cmpsb
-    je      shadow_fw_valid
+    je      .tramp_fw_valid
 
-    mov     si, magic_boot_firmware
+    mov     si, TRAMP_ADDR(tramp_magic_boot_firmware)
     xor     di, di
     mov     cx, 12
     repe    cmpsb
-    je      shadow_fw_valid
+    je      .tramp_fw_valid
 
-    mov     si, msg_fw_invalid
-    call    serial_print
-    call    vga_print
-    jmp     halt_system
+    mov     si, TRAMP_ADDR(tramp_msg_fw_invalid)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
+    jmp     short .tramp_halt
 
-shadow_fw_valid:
-    mov     si, msg_fw_ok
-    call    serial_print
-    call    vga_print
+.tramp_fw_valid:
+    mov     si, TRAMP_ADDR(tramp_msg_fw_ok)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
 
     xor     ax, ax
     mov     ds, ax
     mov     es, ax
+    cmp     byte [SCRATCH_CPU_BITS], 32
+    jb      .skip_fg_zero
+    mov     fs, ax
+    mov     gs, ax
+.skip_fg_zero:
     mov     ss, ax
     mov     sp, BOOT_STACK_PTR
     cli
 
     jmp     FW_SHADOW_SEG:FW_ENTRY_OFF
+
+.tramp_halt:
+    mov     si, TRAMP_ADDR(tramp_msg_halted)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
+.tramp_halt_loop:
+    hlt
+    jmp     short .tramp_halt_loop
+
+; Self-contained 16-bit Real Mode COM1 output (safe when 0xF000:E000 is replaced)
+.tramp_serial_tx:
+    push    dx
+    push    ax
+    push    cx
+    mov     ah, al
+    mov     dx, COM1_PORT + 5
+    in      al, dx
+    cmp     al, 0xFF
+    je      .tramp_tx_done
+    mov     cx, 0xFFFF
+.tramp_wait_empty:
+    test    al, 0x20
+    jnz     .tramp_send_byte
+    dec     cx
+    jz      .tramp_tx_done
+    in      al, dx
+    jmp     short .tramp_wait_empty
+.tramp_send_byte:
+    mov     al, ah
+    mov     dx, COM1_PORT
+    out     dx, al
+.tramp_tx_done:
+    pop     cx
+    pop     ax
+    pop     dx
+    ret
+
+.tramp_serial_print:
+    push    si
+    push    ax
+.tramp_ser_loop:
+    lodsb
+    test    al, al
+    jz      .tramp_ser_done
+    cmp     al, 10
+    jne     .tramp_ser_send
+    push    ax
+    mov     al, 13
+    call    .tramp_serial_tx
+    pop     ax
+.tramp_ser_send:
+    call    .tramp_serial_tx
+    jmp     short .tramp_ser_loop
+.tramp_ser_done:
+    pop     ax
+    pop     si
+    ret
+
+; Self-contained 16-bit VGA text output (0xB800:0000, cursor at 0x0000:0500)
+.tramp_vga_print:
+    push    es
+    push    si
+    push    di
+    push    ax
+    push    bx
+    push    dx
+
+    mov     dx, 0x03CC
+    in      al, dx
+    cmp     al, 0xFF
+    je      .tramp_no_vga
+    test    al, 0x02
+    jz      .tramp_no_vga
+
+    xor     ax, ax
+    mov     es, ax
+    mov     di, [es:0x0500]
+
+    mov     ax, VGA_TEXT_SEG
+    mov     es, ax
+
+.tramp_vga_loop:
+    lodsb
+    test    al, al
+    jz      .tramp_vga_done
+    cmp     al, 10
+    je      .tramp_vga_nl
+    mov     ah, 0x0F
+    stosw
+    cmp     di, 4000
+    jb      .tramp_vga_loop
+    xor     di, di
+    jmp     short .tramp_vga_loop
+
+.tramp_vga_nl:
+    mov     ax, di
+    xor     dx, dx
+    mov     bx, 160
+    div     bx
+    inc     ax
+    mul     bx
+    cmp     ax, 4000
+    jb      .tramp_nl_ok
+    xor     ax, ax
+.tramp_nl_ok:
+    mov     di, ax
+    jmp     short .tramp_vga_loop
+
+.tramp_vga_done:
+    xor     ax, ax
+    mov     es, ax
+    mov     [es:0x0500], di
+
+.tramp_no_vga:
+    pop     dx
+    pop     bx
+    pop     ax
+    pop     di
+    pop     si
+    pop     es
+    ret
+
+tramp_msg_shadow_ok  db "[IPO_Boot_Firmware] Shadow RAM locked (read-only). PAM verified.", 10, 0
+tramp_msg_pam_fail   db "[IPO_Boot_Firmware] ERROR: PAM0 read-only lock verification failed!", 10, 0
+tramp_msg_fw_ok      db "[IPO_Boot_Firmware] BIOS magic validated. Jumping to 0xF000:000C", 10, 0
+tramp_msg_fw_invalid db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
+tramp_msg_halted     db "[IPO_Boot_Firmware] System halted.", 10, 0
+tramp_magic_bios db "IPO_BIOS", 0, 0, 0, 0
+tramp_magic_boot_firmware  db "IPO_BOOT_FW", 0
+shadow_trampoline_end:

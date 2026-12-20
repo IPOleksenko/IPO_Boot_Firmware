@@ -10,12 +10,33 @@
 #define MAX_TOLUD_MB        3584u
 #define MRC_DEFAULT_RAM_MB  64u
 
-#define COM1_PORT           0x03F8u
-#define CMOS_INDEX_PORT     0x0070u
-#define CMOS_DATA_PORT      0x0071u
-#define PCI_CONFIG_ADDR     0x0CF8u
-#define PCI_CONFIG_DATA     0x0CFCu
-#define POST_PORT           0x0080u
+#define COM1_PORT               0x03F8u
+#define CMOS_INDEX_PORT         0x0070u
+#define CMOS_DATA_PORT          0x0071u
+#define PCI_CONFIG_ADDR         0x0CF8u
+#define PCI_CONFIG_DATA         0x0CFCu
+#define POST_PORT               0x0080u
+
+/* PCI / SMBus / x86 specification constants (not runtime-queryable) */
+#define PCI_MAX_BUS             256u
+#define PCI_MAX_DEV             32u
+#define PCI_MAX_FN              8u
+#define PCI_DEV_MASK            0x1Fu
+#define PCI_FN_MASK             0x07u
+#define PCI_REG_MASK            0xFCu
+#define PCI_VENDOR_INVALID      0xFFFFu
+#define PCI_HDR_TYPE_MULTI_FN   0x80u
+#define PCI_CLASS_SERIAL_BUS    0x0Cu
+#define PCI_SUBCLASS_SMBUS      0x05u
+
+#define SMBUS_SPD_BASE_ADDR     0x50u
+#define SMBUS_SPD_MAX_SLOTS     8u
+
+#define I440_DRB_COUNT          8u
+#define JEDEC_CBR_REFRESH_COUNT 8u
+#define CPUID_BRAND_LEAVES      3u
+#define CPUID_BRAND_BYTES       48u
+#define UINT8_BIT_WIDTH         8u
 
 #define MRC_FLAG_SPD        (1u << 0)
 #define MRC_FLAG_CMOS       (1u << 1)
@@ -51,6 +72,10 @@ static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
+static inline void outw(uint16_t port, uint16_t val) {
+    __asm__ volatile("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+
 static inline uint32_t inl(uint16_t port) {
     uint32_t val;
     __asm__ volatile("inl %1, %0" : "=a"(val) : "Nd"(port));
@@ -62,7 +87,9 @@ static inline void outl(uint16_t port, uint32_t val) {
 }
 
 static inline void io_delay(void) {
-    __asm__ volatile("outb %%al, $0x80" : : "a"((uint8_t)0x15));
+    uint8_t dummy;
+    __asm__ volatile("inb $0x80, %0" : "=a"(dummy));
+    (void)dummy;
 }
 
 static inline void cpuid_leaf(uint32_t leaf, uint32_t *eax, uint32_t *ebx,
@@ -78,9 +105,9 @@ static inline void cpuid_leaf(uint32_t leaf, uint32_t *eax, uint32_t *ebx,
 static inline uint32_t pci_addr(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
     return 0x80000000u |
            ((uint32_t)bus << 16) |
-           ((uint32_t)(dev & 0x1Fu) << 11) |
-           ((uint32_t)(fn & 0x07u) << 8) |
-           ((uint32_t)(reg & 0xFCu));
+           ((uint32_t)(dev & PCI_DEV_MASK) << 11) |
+           ((uint32_t)(fn & PCI_FN_MASK) << 8) |
+           ((uint32_t)(reg & PCI_REG_MASK));
 }
 
 static inline uint32_t pci_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
@@ -108,16 +135,46 @@ static inline uint16_t pci_read16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t 
     return (uint16_t)((d >> ((reg & 2u) * 8u)) & 0xFFFFu);
 }
 
+static inline void pci_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg, uint16_t val) {
+    /* Use native 16-bit write so RW1C bits in the adjacent half (e.g. Status at 0x06) are preserved. */
+    outl(PCI_CONFIG_ADDR, pci_addr(bus, dev, fn, reg));
+    outw((uint16_t)(PCI_CONFIG_DATA + (reg & 2u)), val);
+}
+
 static inline uint8_t cmos_read(uint8_t reg) {
-    outb(CMOS_INDEX_PORT, reg);
+    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u)); /* mask NMI during early CMOS access */
     io_delay();
     return inb(CMOS_DATA_PORT);
 }
 
 static inline void cmos_write(uint8_t reg, uint8_t val) {
-    outb(CMOS_INDEX_PORT, reg);
+    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u)); /* mask NMI during early CMOS access */
     io_delay();
     outb(CMOS_DATA_PORT, val);
+}
+
+typedef uint8_t (*pci_fn_cb_t)(uint8_t bus, uint8_t dev, uint8_t fn, uint32_t id, void *ctx);
+
+/* Iterate over all present PCI functions on a bus; stops early if cb returns nonzero. */
+static inline uint8_t pci_for_each_fn(uint8_t bus, pci_fn_cb_t cb, void *ctx) {
+    for (uint8_t dev = 0; dev < PCI_MAX_DEV; dev++) {
+        uint32_t id0 = pci_read32(bus, dev, 0u, 0x00u);
+        if ((id0 & 0xFFFFu) == PCI_VENDOR_INVALID || id0 == 0u) {
+            continue;
+        }
+        uint8_t max_fn = (pci_read8(bus, dev, 0u, 0x0Eu) & PCI_HDR_TYPE_MULTI_FN) ? PCI_MAX_FN : 1u;
+        for (uint8_t fn = 0; fn < max_fn; fn++) {
+            uint32_t id = (fn == 0u) ? id0 : pci_read32(bus, dev, fn, 0x00u);
+            uint16_t vid = (uint16_t)(id & 0xFFFFu);
+            if (vid == PCI_VENDOR_INVALID || id == 0u) {
+                continue;
+            }
+            if (cb(bus, dev, fn, id, ctx)) {
+                return 1u;
+            }
+        }
+    }
+    return 0u;
 }
 
 void rs_serial_init(void);

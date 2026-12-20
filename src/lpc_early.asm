@@ -3,51 +3,64 @@
 
 BITS 16
 
-; Stackless PCI CF8/CFC dword read: EAX = addr -> EAX (clobbers DX)
-lpc_pci_read32_nostack:
-    and     eax, 0xFFFFFFFC
-    or      eax, 0x80000000
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    ret
-
-; Stackless PCI CF8/CFC dword write: EAX = addr, ECX = val (clobbers DX)
-lpc_pci_write32_nostack:
-    and     eax, 0xFFFFFFFC
-    or      eax, 0x80000000
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    mov     eax, ecx
-    out     dx, eax
-    ret
-
 ; Stackless decode routine; SI holds return offset
+; Scans Bus 0 (0..31) for an Intel PCI-to-ISA/LPC bridge (class 0x06, subclass 0x01)
+; so PIIX/PIIX3/PIIX4E/ICH bridges work at any slot (0:1.0, 0:4.0, 0:7.0, 0:31.0, ...).
 lpc_early_flash_decode:
     ; BL = detected bridge type (0=none, 1=legacy ISA, 2=LPC)
     xor     ebx, ebx
+    xor     cx, cx                      ; CL = PCI device (0..31)
 
-    ; Probe PCIe/LPC southbridge at Bus 0, Dev 31, Fn 0 (0x8000F800)
-    mov     eax, LPC_ICH_PCI_ADDR
-    and     eax, 0xFFFFFFFC
+.lpc_scan_loop:
+    movzx   eax, cl
+    shl     eax, 11
     or      eax, 0x80000000
+    mov     edi, eax                    ; EDI = Bus 0, Dev CL, Fn 0 base addr
+
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
     in      eax, dx
     cmp     ax, 0x8086
-    jne     .check_piix
+    jne     .lpc_scan_next
 
+    ; Require PCI-to-ISA/LPC bridge (class 0x06, subclass 0x01)
+    mov     eax, edi
+    or      eax, 0x08
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA
+    in      eax, dx
     shr     eax, 16
-    cmp     ax, 0x2400
-    jb      .check_piix
+    cmp     ax, 0x0601
+    jne     .lpc_scan_next
 
+    ; Re-read VID:DID to match PIIX family BEFORE checking ICH/PCH (DID >= 0x2400),
+    ; because PIIX3/PIIX4/440MX DIDs (0x7000/0x7110/0x7198) are also >= 0x2400.
+    mov     eax, edi
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA
+    in      eax, dx
+    shr     eax, 16
+    cmp     ax, 0x122E                  ; PIIX
+    je      .piix_setup
+    cmp     ax, 0x7000                  ; PIIX3
+    je      .piix_setup
+    cmp     ax, 0x7110                  ; PIIX4 / PIIX4E
+    je      .piix_setup
+    cmp     ax, 0x7198                  ; Intel 440MX
+    je      .piix_setup
+    cmp     ax, 0x2400                  ; ICH/PCH LPC bridges
+    jae     .ich_setup
+    jmp     .lpc_scan_next
+
+.ich_setup:
     mov     bl, 2                       ; LPC bridge found
 
-    ; Program LPC_IO_DEC (0x80: COMA=3F8, COMB=2F8) + LPC_EN (0x82: COMA/B, KBC, MC, CNF1/2)
-    mov     eax, LPC_ICH_PCI_ADDR | 0x80
+    ; Program LPC_IO_DEC (0x80: COMA=3F8, COMB=2F8) + LPC_EN (0x82: COMA/B, KBC, CNF1, CNF2)
+    mov     eax, edi
+    or      eax, 0x80
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
@@ -56,21 +69,50 @@ lpc_early_flash_decode:
     or      eax, 0x34030010             ; LPC_EN bits 0,1,10,12,13 + COMB=0x2F8
     mov     dx, PCI_CONFIG_ADDR
     mov     ecx, eax
-    mov     eax, LPC_ICH_PCI_ADDR | 0x80
+    mov     eax, edi
+    or      eax, 0x80
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
     mov     eax, ecx
     out     dx, eax
 
-    ; Enable flash decode ranges (BIOS_DEC_EN1 at 0xD8, low 16 bits = 0xFFFF)
-    mov     eax, LPC_ICH_PCI_ADDR | 0xD8
+    ; Enable flash decode ranges: ICH6+ (DID >= 0x2640) uses BIOS_DEC_EN1 at 0xD8 (16-bit),
+    ; whereas ICH1..ICH5 use FWH_DEC_EN1 at 0xE3 (8-bit).
+    mov     eax, edi
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA
+    in      eax, dx
+    shr     eax, 16
+    cmp     ax, 0x2640
+    jb      .ich_early_fwh
+    mov     eax, edi
+    or      eax, 0xD8
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
     in      eax, dx
     or      eax, 0x0000FFFF
     mov     ecx, eax
-    mov     eax, LPC_ICH_PCI_ADDR | 0xD8
+    mov     eax, edi
+    or      eax, 0xD8
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA
+    mov     eax, ecx
+    out     dx, eax
+    jmp     .lpc_done
+.ich_early_fwh:
+    mov     eax, edi
+    or      eax, 0xE0
+    mov     dx, PCI_CONFIG_ADDR
+    out     dx, eax
+    mov     dx, PCI_CONFIG_DATA
+    in      eax, dx
+    or      eax, 0xFF000000             ; FWH_DEC_EN1 at byte 0xE3
+    mov     ecx, eax
+    mov     eax, edi
+    or      eax, 0xE0
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
@@ -78,38 +120,7 @@ lpc_early_flash_decode:
     out     dx, eax
     jmp     .lpc_done
 
-.check_piix:
-    ; Probe legacy PCI-ISA southbridge at 0:1.0 or 0:7.0
-    mov     eax, LPC_PIIX_PCI_ADDR1
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    cmp     ax, 0x8086
-    je      .piix_found_dev1
-
-    mov     eax, LPC_PIIX_PCI_ADDR7
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    cmp     ax, 0x8086
-    jne     .lpc_done
-    mov     edi, LPC_PIIX_PCI_ADDR7
-    jmp     .piix_setup
-
-.piix_found_dev1:
-    mov     edi, LPC_PIIX_PCI_ADDR1
-
 .piix_setup:
-    shr     eax, 16
-    cmp     ax, 0x122E
-    je      .piix_ok
-    cmp     ax, 0x7000
-    je      .piix_ok
-    cmp     ax, 0x7110
-    jne     .lpc_done
-.piix_ok:
     mov     bl, 1
     ; XBCS (0x4E): enable extended flash decode (bits 6-7) and KBC (bit 2)
     mov     eax, edi
@@ -127,6 +138,12 @@ lpc_early_flash_decode:
     mov     dx, PCI_CONFIG_DATA
     mov     eax, ecx
     out     dx, eax
+    jmp     .lpc_done
+
+.lpc_scan_next:
+    inc     cl
+    cmp     cl, 32
+    jb      .lpc_scan_loop
 
 .lpc_done:
     jmp     si
@@ -233,8 +250,24 @@ sio_probe_and_enable_port:
     mov     cl, 1
     mov     ch, 5
 
-    ; Enable UART1 at 0x03F8, IRQ 4
 .enable_devices:
+    ; Verify LDN register (0x07) echoes writes so FDC ports 0x3F0/0x370 never false-match
+    mov     ah, 0x07
+    mov     al, cl
+    call    sio_write_reg
+    mov     al, 0x07
+    call    sio_read_reg
+    cmp     al, cl
+    jne     .not_found
+    mov     ah, 0x07
+    mov     al, 0x00
+    call    sio_write_reg
+    mov     al, 0x07
+    call    sio_read_reg
+    test    al, al
+    jnz     .not_found
+
+    ; Enable UART1 at 0x03F8, IRQ 4
     mov     ah, 0x07
     mov     al, cl
     call    sio_write_reg
@@ -259,27 +292,16 @@ sio_probe_and_enable_port:
     mov     al, 0x01
     call    sio_write_reg
 
-    ; Exit PnP config mode (type 1/2 use 0xAA; type 3 with CL==1 also needs reg 0x02=0x02)
-    mov     al, 0xAA
-    out     dx, al
-    mov     ah, 0x02
-    mov     al, 0x02
+    ; Exit PnP config mode (type 3 with CL==1 uses reg 0x02=0x02; type 1/2 use 0xAA)
     cmp     cl, 1
-    jne     .exit_done
-    mov     al, 0x87
-    out     dx, al
-    mov     al, 0x01
-    out     dx, al
-    mov     al, 0x55
-    out     dx, al
-    cmp     dx, 0x2E
-    je      .ite_re2e
-    mov     al, 0xAA
-.ite_re2e:
-    out     dx, al
+    jne     .exit_key_aa
     mov     ah, 0x02
     mov     al, 0x02
     call    sio_write_reg
+    jmp     short .exit_done
+.exit_key_aa:
+    mov     al, 0xAA
+    out     dx, al
 .exit_done:
     mov     ax, bx
     clc
@@ -311,6 +333,15 @@ superio_early_init:
     jnc     .sio_found
 
     mov     dx, 0x004E
+    call    sio_probe_and_enable_port
+    jnc     .sio_found
+
+    ; Legacy Winbond W83977EF/W83877 and SMSC Super I/O config ports (e.g. ASUS P2B-LS)
+    mov     dx, 0x03F0
+    call    sio_probe_and_enable_port
+    jnc     .sio_found
+
+    mov     dx, 0x0370
     call    sio_probe_and_enable_port
     jc      .sio_done
 

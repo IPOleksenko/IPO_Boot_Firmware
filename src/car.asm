@@ -131,11 +131,30 @@ car_setup:
     mov     cr0, eax
     wbinvd
 
-    ; Enable MTRRs with UC default type during CAR
+    ; Enable MTRRs with UC default type (fixed MTRRs disabled) during CAR
     mov     ecx, MSR_MTRR_DEF_TYPE
     xor     edx, edx
     mov     eax, 0x00000800
     wrmsr
+
+    ; Clear all variable MTRRs (0..VCNT-1) so stale warm-reset entries cannot overlap CAR
+    mov     ecx, 0x000000FE             ; IA32_MTRRCAP
+    rdmsr
+    and     eax, 0xFF                   ; VCNT (true 8-bit architectural field)
+    mov     edi, eax
+    mov     ecx, MSR_MTRR_PHYSBASE0
+.clr_mtrrs:
+    test    edi, edi
+    jz      .clr_mtrrs_done
+    xor     eax, eax
+    xor     edx, edx
+    wrmsr                               ; PHYSBASEi = 0
+    inc     ecx
+    wrmsr                               ; PHYSMASKi = 0 (Valid=0)
+    inc     ecx
+    dec     edi
+    jmp     .clr_mtrrs
+.clr_mtrrs_done:
 
     ; Map 32 KiB CAR window (0x70000-0x77FFF) as WB in MTRR0
     mov     ecx, MSR_MTRR_PHYSBASE0
@@ -277,10 +296,37 @@ car_teardown_dram:
     mov     eax, 0xE0000800
     wrmsr
 
+    ; If fixed-range MTRRs are supported (IA32_MTRRCAP[8]), map low RAM WB,
+    ; VGA VRAM (0xA0000-0xBFFFF) UC, and Option ROMs / BIOS (0xC0000-0xFFFFF) WP.
+    mov     ecx, 0x000000FE             ; IA32_MTRRCAP
+    rdmsr
+    mov     esi, 0x00000800 | MTRR_TYPE_WB
+    test    eax, (1 << 8)               ; FIX bit
+    jz      .td_set_def
+    mov     ecx, 0x00000250             ; FIX64K_00000 (0x00000..0x7FFFF = WB)
+    mov     eax, 0x06060606
+    mov     edx, 0x06060606
+    wrmsr
+    mov     ecx, 0x00000258             ; FIX16K_80000 (0x80000..0x9FFFF = WB)
+    wrmsr
+    mov     ecx, 0x00000259             ; FIX16K_A0000 (0xA0000..0xBFFFF = UC)
+    xor     eax, eax
+    xor     edx, edx
+    wrmsr
+    mov     eax, 0x05050505             ; WP for Option ROM / Shadow BIOS
+    mov     edx, 0x05050505
+    mov     ecx, 0x00000268             ; FIX4K_C0000..F8000
+.td_fix4k:
+    wrmsr
+    inc     ecx
+    cmp     ecx, 0x00000270
+    jb      .td_fix4k
+    or      esi, (1 << 10)              ; DEF_TYPE.FE = 1 (enable fixed MTRRs)
+.td_set_def:
     ; Default MTRR type WB for DRAM (0x00000000 - 0xDFFFFFFF)
     mov     ecx, MSR_MTRR_DEF_TYPE
     xor     edx, edx
-    mov     eax, 0x00000800 | MTRR_TYPE_WB
+    mov     eax, esi
     wrmsr
 
 .teardown_nomtrr:
