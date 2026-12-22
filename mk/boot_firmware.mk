@@ -50,16 +50,14 @@ $(BIN)/romstage.bin: $(BIN)/romstage.elf FORCE
 		exit 1; \
 	fi
 
-FW_PAYLOAD := $(if $(BIOS),$(BIOS),$(BIN)/payload.bin)
+# Build flash image (set EMPTY_SLOT=1 to leave the 56 KiB bank blank)
+EMPTY_SLOT ?= 0
+PAYLOAD_ARG := $(if $(filter 1,$(EMPTY_SLOT)),,--payload $(BIN)/payload.bin)
+PAYLOAD_DEP := $(if $(filter 1,$(EMPTY_SLOT)),,$(BIN)/payload.bin)
 
-# Final flash image
-$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py $(FW_PAYLOAD) FORCE
+$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py $(PAYLOAD_DEP) FORCE
 	@mkdir -p $(BUILD)
-	@if [ ! -f "$(FW_PAYLOAD)" ]; then \
-		echo "ERROR: BIOS payload '$(FW_PAYLOAD)' not found!" >&2; \
-		exit 1; \
-	fi; \
-	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" "$(FW_PAYLOAD)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin
+	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin $(PAYLOAD_ARG)
 
 FORCE:
 

@@ -32,7 +32,7 @@ ROMSTAGE_CFLAGS := -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -Os \
 
 # Emulator arguments
 
-# Optional external bios binary (BIOS=/path/to/fw.bin)
+# Optional separate BIOS image (BIOS=/path/to/bios.bin)
 BIOS ?=
 
 # Optional OS disk image (OS=/path/to/disk.img)

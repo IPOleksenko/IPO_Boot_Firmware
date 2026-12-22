@@ -9,15 +9,15 @@ global boot_firmware_init
 
 boot_firmware_init:
     jmp     short boot_firmware_boot_start
-    db      "IPO_BOOT_FW", 0
+    db      "IPO_Boot_Firmware", 0
 
     align 16
 romstage_patch_hdr:
     db      "IPORST", 0, 0              ; +0:  8 B marker patched by build_rom.py
     dd      0                           ; +8:  romstage physical base (32-bit XIP in flash)
     dd      0                           ; +12: romstage size (B)
-    dd      0                           ; +16: extended bios physical base (0 = in bank)
-    dd      0                           ; +20: extended bios size (B)
+    dd      0                           ; +16: reserved (0)
+    dd      0                           ; +20: reserved (0)
 
 boot_firmware_boot_start:
     cli
@@ -252,31 +252,7 @@ boot_firmware_boot_start:
     add     esp, 4
 .skip_romstage:
 
-    ; Stage extended bios payload (> 56 KiB..65520 B) from flash if present
-    xor     ebx, ebx                    ; EBX = fw_ext_staged (0=no, 1=ok, 2=oversized error)
-    mov     esi, [0xFFFF0000 + romstage_patch_hdr + 16]
-    mov     ecx, [0xFFFF0000 + romstage_patch_hdr + 20]
-    test    esi, esi
-    jz      .no_ext_fw
-    test    ecx, ecx
-    jz      .no_ext_fw
-    cmp     ecx, 65520
-    ja      .ext_fw_oversized
-    mov     edx, ecx
-    mov     edi, 0x00020000
-    cld
-    rep     movsb
-    mov     ecx, 0x00010000
-    sub     ecx, edx
-    jbe     .ext_zero_done
-    xor     eax, eax
-    rep     stosb
-.ext_zero_done:
-    mov     ebx, 1
-    jmp     short .no_ext_fw
-.ext_fw_oversized:
-    mov     ebx, 2
-.no_ext_fw:
+    xor     ebx, ebx                    ; EBX = 0 (always shadow 64 KiB bank from ROM)
 
     ; Return to 16-bit Real Mode through 16-bit protected mode
     jmp     0x0018:.pm16_exit
@@ -358,11 +334,7 @@ boot_firmware_boot_start:
     call    pic_init
     call    pit_init
 
-    ; Fail loudly if extended bios exceeded 65520 bytes instead of booting a stub
-    cmp     si, 2
-    je      ext_fw_size_err
-
-    ; Print banner and shadow bios (BX = fw_ext_staged)
+    ; Print banner and shadow bank (BX = 0)
     push    si
     mov     si, msg_banner
     call    serial_print
@@ -370,14 +342,6 @@ boot_firmware_boot_start:
     pop     bx
 
     %include "payload_call.asm"
-
-ext_fw_size_err:
-    mov     si, msg_ext_size_err
-    call    serial_print
-    call    vga_print
-.halt_ext_size_err:
-    hlt
-    jmp     .halt_ext_size_err
 
 ; Pure 16-bit Real Mode path for 8086/80186/80286 CPUs (no 32-bit registers/ops).
 boot_16bit_fallback:
@@ -434,20 +398,8 @@ boot_16bit_fallback:
     call    serial_print
     call    vga_print
 
-    ; Refuse to jump into un-staged >56 KiB extended bios on 16-bit CPUs
-    cmp     word [cs:romstage_patch_hdr + 16], 0
-    jne     .ext_fw_16bit_err
-    cmp     word [cs:romstage_patch_hdr + 18], 0
-    jne     .ext_fw_16bit_err
-    xor     bx, bx                      ; fw_ext_staged = 0
+    xor     bx, bx
     jmp     shadow_and_boot
-.ext_fw_16bit_err:
-    mov     si, msg_ext_16bit_err
-    call    serial_print
-    call    vga_print
-.halt_16bit_err:
-    hlt
-    jmp     .halt_16bit_err
 
 ; 16-bit Real Mode COM1 output
 serial_tx_char:
@@ -688,5 +640,3 @@ boot_gdt_desc:
 msg_banner          db "[IPO_Boot_Firmware] Hardware initialized. Shadowing bios...", 10, 0
 msg_copying         db "[IPO_Boot_Firmware] Shadowing ROM segment 0xF000 to DRAM...", 10, 0
 msg_cpu_16bit       db "[IPO_Boot_Firmware] 16-bit CPU detected. Bypassing 32-bit CAR/romstage.", 10, 0
-msg_ext_16bit_err    db "[IPO_Boot_Firmware] ERROR: Extended >56 KiB bios unsupported on 16-bit CPU.", 10, 0
-msg_ext_size_err     db "[IPO_Boot_Firmware] ERROR: Extended bios exceeds 65520-byte shadow limit!", 10, 0

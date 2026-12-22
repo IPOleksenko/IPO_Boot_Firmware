@@ -1,12 +1,11 @@
-; Built-in diagnostic payload executed from shadow RAM (0xF000:0x0000)
-; when no external bios binary is embedded.
+; Built-in diagnostic payload executed from shadow RAM (0xF000:0x0000).
 
 BITS 16
 ORG 0x0000
 
 %include "contract.inc"
 
-db      "IPO_BOOT_FW", 0
+db      "IPO_Boot_Firmware", 0, 0, 0
 
 entry_point:
     cli
@@ -386,11 +385,11 @@ str_line3       db "[IPO_Boot_Firmware] COM1 serial console initialized (115200 
 str_line4       db "[IPO_Boot_Firmware] VGA text display adapter initialized (Mode 03h, 80x25)", 0
 str_line5       db "[IPO_Boot_Firmware] 64 KiB ROM window shadowed at 0xF0000-0xFFFFF", 0
 str_line6       db "[IPO_Boot_Firmware] Hardware diagnostics passed. Primary bootloader ready.", 0
-str_line7       db "[IPO_Boot_Firmware] Diagnostic payload active; embed BIOS to boot an OS.", 0
+str_line7       db "[IPO_Boot_Firmware] Diagnostic payload active; load a BIOS to boot an OS.", 0
 str_line8       db "[IPO_Boot_Firmware] System halted.", 0
 
 msg_stub_serial db "[IPO_Boot_Firmware] Reset vector reached. Boot Firmware diagnostic payload active.", 10
-                db "[IPO_Boot_Firmware] Embed BIOS in the ROM image to boot an OS.", 10, 0
+                db "[IPO_Boot_Firmware] Load a BIOS to boot an OS.", 10, 0
 msg_stub_halt   db "[IPO_Boot_Firmware] System halted.", 10, 0
 
 align 4

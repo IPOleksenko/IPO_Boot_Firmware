@@ -23,7 +23,7 @@ Low-Level Hardware Initialization
   ├─ Phase 4: 32-bit Flash-XIP romstage (unconstrained by 16-bit Real Mode segment):
   │           COM1 UART (115200 8N1), CPU brand & CAR logging, Host Bridge probe (0:0.0),
   │           SMBus SPD / CMOS / Cold-Boot DRAM probe & i440FX/BX or Q35 MRC setup
-  ├─ Phase 5: Copy optional extended bios (>56 KiB..65,520 B) from Flash to 0x2000:0000; switch stack to DRAM 0x0000:0x7C00 & CAR teardown
+  ├─ Phase 5: Switch stack to DRAM 0x0000:0x7C00 & CAR teardown
   ├─ Phase 6: Scratch RAM init (0x0500-0x05FF), Cascaded PIC & PIT init
   ├─ Phase 7: Stage 64 KiB ROM to 0x2000:0000 DRAM and copy into Shadow DRAM (0xF000:0000) via 0x0000:0x0600 trampoline
   ├─ Phase 8: PAM Lock (write-protect 0xF0000-0xFFFFF as Read-Only) & validate magic at 0xF000:0x0000
@@ -57,35 +57,18 @@ make clean
 
 ## 🚀 Emulation & Testing (`make run`)
 
-`make run` supports fully standalone operation or integration with external bios payloads and storage media:
-
-### 1. Standalone Execution (No arguments)
-Runs `IPO_Boot_Firmware` with its built-in diagnostic payload. This payload halts after displaying diagnostics; embed a compatible BIOS payload with `BIOS=...` to boot an OS:
 ```bash
+# Run Boot Firmware in QEMU
 make run
-```
 
-### 2. Running with an External BIOS Binary
-Embeds a bios payload (`<= 56 KiB` in the `0xF000` bank, or `> 56 KiB .. 65,520 B` staged via Flash) and transfers control to it:
-```bash
+# Run with a separate BIOS image (accepts build/.bin/bios.bin or 256 KiB build/bios.bin)
 make run BIOS=path/to/bios.bin
-```
 
-### 3. Running with an Attached Storage Disk
-Attaches a raw disk image as primary IDE master (`0x80`):
-```bash
+# Run with an OS disk image
 make run OS=path/to/disk.img
-```
 
-### 4. Running with BIOS and Storage Media
-Embeds the bios binary and attaches the storage media:
-```bash
+# Run with BIOS and OS disk image
 make run BIOS=path/to/bios.bin OS=path/to/disk.img
-```
-
-### 5. Selecting Storage Interface (`DRIVE_TYPE`) and Machine Options
-You can choose the virtual storage bus controller and hardware profile for testing:
-```bash
 make run BIOS=path/to/bios.bin OS=path/to/disk.img DRIVE_TYPE=ide   # Default: Legacy IDE/PATA
 make run BIOS=path/to/bios.bin OS=path/to/disk.img DRIVE_TYPE=ahci  # SATA AHCI
 make run BIOS=path/to/bios.bin OS=path/to/disk.img DRIVE_TYPE=nvme  # PCIe NVMe SSD
@@ -98,7 +81,7 @@ Additional `make run` variables supported in `mk/config.mk`:
 - `DISK=path/to/secondary.img` (optional secondary IDE disk for `DRIVE_TYPE=ide`; also auto-detects `disks/disk.img` or `disk.img` next to `OS`)
 - `QEMU_EXTRA="..."` (extra arguments passed directly to `qemu-system-i386`)
 
-### 6. Packaging for Physical Hardware & SPI Flash
+### Packaging for Physical Hardware & SPI Flash
 `make` generates a single unified binary `build/boot_firmware.bin` ready for physical hardware. Standard IEC suffixes (`GiB`, `MiB`, `KiB`, `B`) and hexadecimal byte counts are supported:
 ```bash
 # Default build generates a 4 MiB flash image ready for physical SPI flash chips:
@@ -133,7 +116,7 @@ make run AUDIO=none ...   # Disable audio connection
 | `build/boot_firmware.bin` | Configurable (`FLASH_SIZE`, min `128 KiB` with `romstage`, default `4 MiB` / `4,194,304 B`) | Single unified ROM image ready for physical SPI flash programming and QEMU emulation |
 | `build/.bin/romstage.bin` | Flash-XIP (zero `.data`/`.bss`) | 32-bit hardware/MRC initializer mapped at `4 GiB - FLASH_SIZE` |
 | `build/.bin/init.bin` | `<= 8 KiB` (`8,176 B` before reset vector) | Compact 16-bit early-init bootblock (`init.asm`, `lpc_early.asm`, `car.asm`, `pic.asm`, `pit.asm`) |
-| `build/.bin/payload.bin` | `<= 56 KiB` in bank (`<= 65,520 B` extended) | Built-in standalone diagnostic payload (`payload.asm`, magic `"IPO_Boot_Firmware"`) |
+| `build/.bin/payload.bin` | `<= 56 KiB` | Built-in diagnostic payload (`payload.asm`, magic `"IPO_Boot_Firmware"`) |
 | `build/.bin/reset.bin` | `16 B` | Assembled x86 Reset Vector (`reset.asm`) |
 
 ---
@@ -144,14 +127,14 @@ The build places `romstage.bin` at offset `0` (`4 GiB - FLASH_SIZE`) and anchors
 
 | File Offset (`FLASH_SIZE=256KiB`) | Linear Phys (4 GiB Alias) | Real-Mode Alias | Component / Content |
 | :--- | :--- | :--- | :--- |
-| `0x00000` | `0xFFFC0000` | — | **32-bit Flash-XIP `romstage.bin`** (plus optional extended bios `>56 KiB`) |
-| `0x30000` | `0xFFFF0000` | `0xF000:0x0000` | **BIOS Payload Bank Slot** (`56 KiB`; begins with `"IPO_BIOS"` or `"IPO_Boot_Firmware"`, entry at `+0x0C`) |
+| `0x00000` | `0xFFFC0000` | — | **32-bit Flash-XIP `romstage.bin`** |
+| `0x30000` | `0xFFFF0000` | `0xF000:0x0000` | **56 KiB Bank Slot** (`0xFF` with `EMPTY_SLOT=1`, or `payload.bin`) |
 | `0x3E000` | `0xFFFFE000` | `0xF000:0xE000` | **Compact Bootblock (`init.bin`)** (`8 KiB - 16 B`) |
 | `0x3FFF0` | `0xFFFFFFF0` | `0xF000:0xFFF0` | **Hardware Reset Vector** (`16 B`: `jmp 0xF000:0xE000`) |
 
 ---
 
-## 🗺️ Physical Memory Map & Handover Contract
+## 🗺️ Physical Memory Map & Handover State
 
 ### Memory Map (Conventional 1 MiB Space)
 | Memory Range | Physical Address | Usage / Component |

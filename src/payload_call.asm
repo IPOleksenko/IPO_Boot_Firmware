@@ -1,10 +1,8 @@
 ; Shadow bios into 0xF0000-0xFFFFF DRAM, lock PAM0 read-only, validate
 ; header, and jump to 0xF000:0x000C.
-; Runs entirely from low RAM (0x0000:0x0600) after PAM0 switches so both
-; <=56 KiB bank payloads and >56 KiB extended payloads work safely even when
+; Runs entirely from low RAM (0x0000:0x0600) after PAM0 switches when
 ; 0xF000:0xE000..0xFFEF no longer holds the bootblock.
-; Input: BX = 1 if >56 KiB payload is already staged at 0x2000:0000,
-;        BX = 0 to stage the top 64 KiB (-16 B reset vector) from ROM.
+; Input: BX = 0 to stage the top 64 KiB (-16 B reset vector) from ROM.
 
 SHADOW_STAGE_SEG    equ 0x2000      ; Staging buffer (0x20000-0x2FFFF)
 SHADOW_TRAMP_SEG    equ 0x0000
@@ -61,7 +59,7 @@ shadow_and_boot:
     jmp     SHADOW_TRAMP_SEG:SHADOW_TRAMP_OFF
 
 shadow_trampoline:
-    ; Preserve BX (fw_ext_staged) and clear pam_verified flag (0x0504).
+    ; Preserve BX and clear pam_verified flag (0x0504).
     mov     [0x0502], bx
     mov     byte [0x0504], 0
 
@@ -257,7 +255,7 @@ shadow_trampoline:
     call    .tramp_serial_print
     call    .tramp_vga_print
 
-    ; Check 12 B bios magic signature at 0xF000:0x0000
+    ; Check magic signature at 0xF000:0x0000 and set entry offset in BX
     mov     ax, FW_SHADOW_SEG
     mov     es, ax
     cld
@@ -265,12 +263,14 @@ shadow_trampoline:
     xor     di, di
     mov     cx, 12
     repe    cmpsb
+    mov     bx, FW_ENTRY_OFF
     je      .tramp_check_copy
 
     mov     si, TRAMP_ADDR(tramp_magic_boot_firmware)
     xor     di, di
-    mov     cx, 12
+    mov     cx, 18
     repe    cmpsb
+    mov     bx, 0x0014
     je      .tramp_check_copy
 
     mov     si, TRAMP_ADDR(tramp_msg_fw_invalid)
@@ -302,7 +302,25 @@ shadow_trampoline:
 .tramp_fw_valid:
     xor     ax, ax
     mov     ds, ax
+    mov     es, ax
     mov     si, TRAMP_ADDR(tramp_msg_fw_ok)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
+
+    ; Format dynamic CS:IP target (FW_SHADOW_SEG:BX) as 4-hex:4-hex\n\0
+    mov     di, TRAMP_ADDR(tramp_hex_buf)
+    mov     dx, FW_SHADOW_SEG
+    call    .tramp_fmt_hex16
+    mov     al, ':'
+    stosb
+    mov     dx, bx
+    call    .tramp_fmt_hex16
+    mov     al, 10
+    stosb
+    xor     al, al
+    stosb
+
+    mov     si, TRAMP_ADDR(tramp_hex_buf)
     call    .tramp_serial_print
     call    .tramp_vga_print
 
@@ -318,7 +336,32 @@ shadow_trampoline:
     mov     sp, BOOT_STACK_PTR
     cli
 
-    jmp     FW_SHADOW_SEG:FW_ENTRY_OFF
+    mov     ax, FW_SHADOW_SEG
+    push    ax
+    push    bx
+    retf
+
+; Format 16-bit value in DX as 4 uppercase hex ASCII chars into ES:DI (8086-safe)
+.tramp_fmt_hex16:
+    push    cx
+    push    ax
+    mov     si, 4
+.fmt_hex_loop:
+    mov     cl, 4
+    rol     dx, cl
+    mov     al, dl
+    and     al, 0x0F
+    add     al, '0'
+    cmp     al, '9'
+    jbe     .fmt_hex_store
+    add     al, 7
+.fmt_hex_store:
+    stosb
+    dec     si
+    jnz     .fmt_hex_loop
+    pop     ax
+    pop     cx
+    ret
 
 .tramp_halt:
     mov     si, TRAMP_ADDR(tramp_msg_halted)
@@ -449,10 +492,11 @@ shadow_trampoline:
 tramp_msg_shadow_ok    db "[IPO_Boot_Firmware] Shadow RAM locked (read-only). PAM verified.", 10, 0
 tramp_msg_shadow_nopam db "[IPO_Boot_Firmware] PAM0 unchanged (unknown/non-Intel host bridge); verifying payload...", 10, 0
 tramp_msg_pam_fail     db "[IPO_Boot_Firmware] ERROR: PAM0 read-only lock verification failed!", 10, 0
-tramp_msg_fw_ok        db "[IPO_Boot_Firmware] BIOS magic & shadow copy verified. Jumping to 0xF000:000C", 10, 0
+tramp_msg_fw_ok        db "[IPO_Boot_Firmware] BIOS magic & shadow copy verified. Jumping to 0x", 0
+tramp_hex_buf          db "0000:0000", 10, 0
 tramp_msg_fw_invalid   db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
 tramp_msg_verify_fail  db "[IPO_Boot_Firmware] ERROR: Shadow RAM copy verification mismatch!", 10, 0
 tramp_msg_halted       db "[IPO_Boot_Firmware] System halted.", 10, 0
 tramp_magic_bios db "IPO_BIOS", 0, 0, 0, 0
-tramp_magic_boot_firmware  db "IPO_BOOT_FW", 0
+tramp_magic_boot_firmware  db "IPO_Boot_Firmware", 0
 shadow_trampoline_end:

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Assemble a flashable boot Firmware image.
+"""Assemble an IPO_Boot_Firmware flash image.
 
 Layout for FLASH_SIZE >= 128 KiB (power of 2, < 4 GiB, e.g. 128 KiB..2 GiB):
   - [0x00000000 .. romstage_size)     : 32-bit Flash-XIP romstage (phys 4 GiB - FLASH_SIZE)
-  - [romstage_end .. fw_offset)       : Optional extended bios (>56 KiB..64 KiB - 16 B)
-  - [flash_size - 65536 .. -8192)     : 56 KiB bios bank slot (0xF000:0000..0xDFFF)
+  - [flash_size - 65536 .. -8192)     : 56 KiB bank slot (0xFF blank, or diagnostic payload.bin)
   - [flash_size - 8192 .. -16)        : 8 KiB 16-bit bootblock init.bin (0xF000:0xE000..0xFFEF)
   - [flash_size - 16 .. flash_size)   : 16 B hardware reset vector reset.bin (0xFFFFFFF0)
 """
@@ -13,6 +12,8 @@ import argparse
 import os
 import struct
 import sys
+
+PAYLOAD_MAGIC = b"IPO_Boot_Firmware\x00"
 
 
 def parse_size(val):
@@ -44,11 +45,15 @@ def parse_size(val):
 def main():
     parser = argparse.ArgumentParser(description="Build IPO_Boot_Firmware binary image")
     parser.add_argument("flash_size", help="Flash chip size (e.g. 128KiB, 256KiB, 4MiB)")
-    parser.add_argument("fw_bin", help="BIOS payload binary")
     parser.add_argument("init_bin", help="16-bit Bootblock init.bin")
     parser.add_argument("reset_bin", help="16-byte x86 reset.bin")
     parser.add_argument("output_rom", help="Output boot_firmware.bin path")
     parser.add_argument("--romstage", default=None, help="Optional 32-bit Flash-XIP romstage.bin")
+    parser.add_argument(
+        "--payload",
+        default=None,
+        help="Optional IPO_Boot_Firmware diagnostic payload.bin",
+    )
     args = parser.parse_args()
 
     try:
@@ -78,10 +83,8 @@ def main():
 
     rom = bytearray(b"\xFF" * flash_size)
 
-    # Place 32-bit Flash-XIP romstage at offset 0 (phys 4 GiB - flash_size)
     romstage_paddr = 0
     romstage_size = 0
-    romstage_end = 0
     if args.romstage:
         if not os.path.isfile(args.romstage):
             print(f"ERROR: romstage binary '{args.romstage}' not found!", file=sys.stderr)
@@ -94,54 +97,23 @@ def main():
             sys.exit(1)
         rom[0:romstage_size] = rs_data
         romstage_paddr = flash_phys_base
-        romstage_end = (romstage_size + 15) & ~15
-        print(f"[build_rom] Embedding 32-bit romstage: {args.romstage} ({romstage_size} bytes) at phys 0x{romstage_paddr:08X}")
+        print(f"[build_rom] Placed 32-bit romstage: {args.romstage} ({romstage_size} bytes) at phys 0x{romstage_paddr:08X}")
 
-    # Place bios payload (<=56 KiB in 0xF000 bank, or >56 KiB..64 KiB - 16 B staged)
-    fw_ext_paddr = 0
-    fw_ext_size = 0
-    if args.fw_bin == "":
-        print("[build_rom] No BIOS payload specified; leaving 56 KiB bank slot empty (0xFF)")
-    else:
-        if not os.path.isfile(args.fw_bin):
-            print(f"ERROR: BIOS binary '{args.fw_bin}' not found!", file=sys.stderr)
+    if args.payload:
+        if not os.path.isfile(args.payload):
+            print(f"ERROR: Payload '{args.payload}' not found!", file=sys.stderr)
             sys.exit(1)
-        with open(args.fw_bin, "rb") as f:
-            fw_data = f.read()
-        fw_size = len(fw_data)
-        if fw_size > 65520:
-            if fw_size >= 65536 and fw_data[fw_size - 65536 : fw_size - 65536 + 12] in (b"IPO_BIOS\x00\x00\x00\x00", b"IPO_BOOT_FW\x00"):
-                tail_bb = fw_data[fw_size - 8192 : fw_size - 16]
-                tail_hdr = tail_bb.find(b"IPORST\x00\x00")
-                if tail_hdr >= 0:
-                    if tail_hdr + 24 > len(tail_bb):
-                        print(f"ERROR: Full ROM image '{args.fw_bin}' has truncated IPORST header!", file=sys.stderr)
-                        sys.exit(1)
-                    _, _, tail_ext_paddr, tail_ext_size = struct.unpack_from("<IIII", tail_bb, tail_hdr + 8)
-                    if tail_ext_paddr != 0 or tail_ext_size != 0:
-                        print(f"ERROR: Cannot re-extract extended (>56 KiB) bios from full ROM image '{args.fw_bin}'!", file=sys.stderr)
-                        sys.exit(1)
-                print(f"[build_rom] Extracting 56 KiB bank payload from full ROM image '{args.fw_bin}'...")
-                fw_data = fw_data[fw_size - 65536 : fw_size - 8192]
-                fw_size = len(fw_data)
-            else:
-                print(f"ERROR: BIOS '{args.fw_bin}' ({fw_size} B) exceeds 65520 B shadow limit!", file=sys.stderr)
-                sys.exit(1)
+        with open(args.payload, "rb") as f:
+            payload_data = f.read()
+        if not payload_data.startswith(PAYLOAD_MAGIC):
+            print("ERROR: Payload missing 'IPO_Boot_Firmware' signature!", file=sys.stderr)
+            sys.exit(1)
+        if len(payload_data) > bank_fw_max:
+            print(f"ERROR: Payload '{args.payload}' ({len(payload_data)} B) exceeds 56 KiB slot ({bank_fw_max} B)!", file=sys.stderr)
+            sys.exit(1)
+        rom[fw_offset:fw_offset + len(payload_data)] = payload_data
+        print(f"[build_rom] Placed diagnostic payload: {args.payload} ({len(payload_data)} B) at offset 0x{fw_offset:08X}")
 
-        if fw_size <= bank_fw_max:
-            rom[fw_offset:fw_offset + fw_size] = fw_data
-            print(f"[build_rom] Embedding BIOS in bank: {args.fw_bin} ({fw_size} B) at offset 0x{fw_offset:08X}")
-        else:
-            if romstage_end + fw_size > fw_offset:
-                print(f"ERROR: Not enough Flash space below 0xFFFF0000 for extended bios ({fw_size} B)!", file=sys.stderr)
-                sys.exit(1)
-            rom[romstage_end:romstage_end + fw_size] = fw_data
-            # Leave 0xF000 bank slot empty (0xFF) so unshadowed ROM cannot false-pass magic checks
-            fw_ext_paddr = flash_phys_base + romstage_end
-            fw_ext_size = fw_size
-            print(f"[build_rom] Embedding Extended BIOS (>56 KiB): {args.fw_bin} ({fw_size} B) at phys 0x{fw_ext_paddr:08X}")
-
-    # Place 16-bit bootblock and patch 'IPORST\0\0' descriptor
     if not os.path.isfile(args.init_bin):
         print(f"ERROR: Init binary '{args.init_bin}' not found!", file=sys.stderr)
         sys.exit(1)
@@ -160,13 +132,11 @@ def main():
     if hdr_idx + 24 > len(init_data):
         print(f"ERROR: init.bin 'IPORST\\x00\\x00' header truncated at offset {hdr_idx} (len {len(init_data)})!", file=sys.stderr)
         sys.exit(1)
-    struct.pack_into("<IIII", init_data, hdr_idx + 8,
-                     romstage_paddr, romstage_size, fw_ext_paddr, fw_ext_size)
+    struct.pack_into("<IIII", init_data, hdr_idx + 8, romstage_paddr, romstage_size, 0, 0)
 
     rom[init_offset:init_offset + init_size] = init_data
-    print(f"[build_rom] Embedding Bootblock: {args.init_bin} ({init_size} bytes) at offset 0x{init_offset:08X}")
+    print(f"[build_rom] Placed bootblock: {args.init_bin} ({init_size} bytes) at offset 0x{init_offset:08X}")
 
-    # Place 16 B reset vector at the end of ROM
     if not os.path.isfile(args.reset_bin):
         print(f"ERROR: Reset binary '{args.reset_bin}' not found!", file=sys.stderr)
         sys.exit(1)
@@ -176,7 +146,7 @@ def main():
         print(f"ERROR: reset.bin must be 16 bytes, got {len(reset_data)}!", file=sys.stderr)
         sys.exit(1)
     rom[reset_offset:reset_offset + 16] = reset_data
-    print(f"[build_rom] Embedding Reset Vector: {args.reset_bin} (16 bytes) at offset 0x{reset_offset:08X}")
+    print(f"[build_rom] Placed reset vector: {args.reset_bin} (16 bytes) at offset 0x{reset_offset:08X}")
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output_rom)), exist_ok=True)
     with open(args.output_rom, "wb") as f:
