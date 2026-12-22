@@ -378,7 +378,7 @@ vga_ac_data     db 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07
                 db 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
                 db 0x0C, 0x00, 0x0F, 0x08, 0x00
 
-str_title       db "IPO_BOOT_FW", 0, 0
+str_title       db "IPO_Boot_Firmware", 0
 str_author      db "by IPOleksenko", 0
 str_line1       db "[IPO_Boot_Firmware] CPU reset vector (0xFFFFFFF0) reached in 16-bit Real Mode", 0
 str_line2       db "[IPO_Boot_Firmware] Stack: 0x7000-0x7C00 (SS:SP=0000:7C00)", 0
