@@ -101,7 +101,8 @@ car_setup:
     mov     eax, 0x80000008
     cpuid
     and     eax, 0xFF
-    jmp     .calc_mask
+    test    eax, eax
+    jnz     .calc_mask
 
 .use_default_pae:
     mov     eax, 1
@@ -112,6 +113,10 @@ car_setup:
     mov     eax, 36
 
 .calc_mask:
+    cmp     eax, 52
+    jbe     .mask_pa_ok
+    mov     eax, 52
+.mask_pa_ok:
     xor     edx, edx
     cmp     eax, 32
     jbe     .mask_done
@@ -123,6 +128,15 @@ car_setup:
 
 .mask_done:
     mov     ebx, edx
+
+    ; Check IA32_MTRRCAP.VCNT BEFORE modifying CR0, wbinvd, or MSR_MTRR_DEF_TYPE
+    ; so VCNT == 0 never leaves DEF_TYPE set to UC.
+    mov     ecx, 0x000000FE             ; IA32_MTRRCAP
+    rdmsr
+    and     eax, 0xFF                   ; VCNT (true 8-bit architectural field)
+    test    eax, eax
+    jz      .car_bypass
+    mov     edi, eax
 
     ; Disable and flush caches before programming MTRR0
     mov     eax, cr0
@@ -138,10 +152,6 @@ car_setup:
     wrmsr
 
     ; Clear all variable MTRRs (0..VCNT-1) so stale warm-reset entries cannot overlap CAR
-    mov     ecx, 0x000000FE             ; IA32_MTRRCAP
-    rdmsr
-    and     eax, 0xFF                   ; VCNT (true 8-bit architectural field)
-    mov     edi, eax
     mov     ecx, MSR_MTRR_PHYSBASE0
 .clr_mtrrs:
     test    edi, edi
@@ -156,7 +166,11 @@ car_setup:
     jmp     .clr_mtrrs
 .clr_mtrrs_done:
 
-    ; Map 32 KiB CAR window (0x70000-0x77FFF) as WB in MTRR0
+    %if ((CAR_SIZE & (CAR_SIZE - 1)) != 0) || (CAR_SIZE < 0x1000) || (CAR_SIZE > 0x10000)
+        %error "CAR_SIZE must be a power of 2 in [4 KiB, 64 KiB]"
+    %endif
+
+    ; Map CAR window (CAR_BASE..CAR_BASE+CAR_SIZE-1) as WB in MTRR0
     mov     ecx, MSR_MTRR_PHYSBASE0
     xor     edx, edx
     mov     eax, CAR_BASE | MTRR_TYPE_WB
@@ -164,7 +178,7 @@ car_setup:
 
     mov     ecx, MSR_MTRR_PHYSMASK0
     mov     edx, ebx
-    mov     eax, 0xFFFF8800
+    mov     eax, ((~(CAR_SIZE - 1)) & 0xFFFFF000) | 0x00000800
     wrmsr
 
     ; Briefly enable cache to populate CAR lines
@@ -178,7 +192,7 @@ car_setup:
     xor     eax, eax
     cld
 
-    mov     cx, 8192
+    mov     cx, CAR_SIZE / 4
     rep     stosd
 
     ; Lock cache in no-eviction mode (CR0.CD = 1)
@@ -253,11 +267,25 @@ car_setup:
 
 ; Tear down CAR after switching the stack to verified DRAM.
 ; Input: AL = has_mtrr (1 to reprogram MTRRs for DRAM WB / MMIO UC)
+;        ECX = total_ram_bytes (detected top of usable RAM)
 car_teardown_dram:
     test    al, al
     jz      .teardown_nomtrr
 
+    push    ecx                         ; save total_ram_bytes on DRAM stack
+
+    ; Ensure no-fill cache mode (CR0.CD=1, CR0.NW=0) and flush before changing MTRRs
+    mov     eax, cr0
+    or      eax, (1 << 30)
+    and     eax, ~(1 << 29)
+    mov     cr0, eax
     wbinvd
+
+    ; Bracket all MTRR writes with DEF_TYPE.E = 0 (fixed and variable MTRRs disabled)
+    mov     ecx, MSR_MTRR_DEF_TYPE
+    xor     edx, edx
+    xor     eax, eax
+    wrmsr
 
     mov     eax, 0x80000000
     cpuid
@@ -266,7 +294,8 @@ car_teardown_dram:
     mov     eax, 0x80000008
     cpuid
     and     eax, 0xFF
-    jmp     .td_calc_mask
+    test    eax, eax
+    jnz     .td_calc_mask
 .td_default_pae:
     mov     eax, 1
     cpuid
@@ -275,6 +304,10 @@ car_teardown_dram:
     jz      .td_calc_mask
     mov     eax, 36
 .td_calc_mask:
+    cmp     eax, 52
+    jbe     .td_pa_ok
+    mov     eax, 52
+.td_pa_ok:
     xor     ebx, ebx
     cmp     eax, 32
     jbe     .td_mask_done
@@ -285,21 +318,79 @@ car_teardown_dram:
     dec     ebx
 .td_mask_done:
 
-    ; MTRR0: 0xE0000000 - 0xFFFFFFFF (512 MiB PCI MMIO / APIC / ROM) = UC
-    mov     ecx, MSR_MTRR_PHYSBASE0
-    xor     edx, edx
-    mov     eax, 0xE0000000 | MTRR_TYPE_UC
-    wrmsr
-
-    mov     ecx, MSR_MTRR_PHYSMASK0
-    mov     edx, ebx
-    mov     eax, 0xE0000800
-    wrmsr
-
-    ; If fixed-range MTRRs are supported (IA32_MTRRCAP[8]), map low RAM WB,
-    ; VGA VRAM (0xA0000-0xBFFFF) UC, and Option ROMs / BIOS (0xC0000-0xFFFFF) WP.
+    ; Check IA32_MTRRCAP and clear all variable MTRRs before programming UC hole(s)
     mov     ecx, 0x000000FE             ; IA32_MTRRCAP
     rdmsr
+    push    eax                         ; [esp] = IA32_MTRRCAP, [esp+4] = total_ram_bytes
+    and     eax, 0xFF
+    mov     edi, eax                    ; EDI = VCNT
+
+    mov     ecx, MSR_MTRR_PHYSBASE0
+    mov     esi, edi
+.td_clr_var:
+    test    esi, esi
+    jz      .td_clr_var_done
+    xor     eax, eax
+    xor     edx, edx
+    wrmsr
+    inc     ecx
+    wrmsr
+    inc     ecx
+    dec     esi
+    jmp     .td_clr_var
+.td_clr_var_done:
+
+    ; Derive UC hole(s) [tolud .. 4 GiB) from actual detected top of RAM using top-down
+    ; power-of-2 decomposition so the highest MMIO/APIC/Flash space is always UC first.
+    push    ebp                         ; [esp]=ebp, [esp+4]=MTRRCAP, [esp+8]=total_ram_bytes
+    mov     eax, [esp + 8]
+    and     eax, 0xFFF00000             ; align down to 1 MiB
+    test    eax, eax
+    jnz     .td_tolud_nz
+    mov     eax, 0xE0000000             ; unknown RAM size: protect top 512 MiB MMIO/ROM
+.td_tolud_nz:
+    cmp     eax, 0xE0000000
+    jbe     .td_tolud_ok
+    mov     eax, 0xE0000000
+.td_tolud_ok:
+    mov     esi, eax
+    neg     esi                         ; ESI = rem = 4 GiB - tolud (mod 2^32)
+    mov     ebp, MSR_MTRR_PHYSBASE0     ; EBP = current PHYSBASE MSR index
+    push    dword 0                     ; [esp] = cur_top (0 = 4 GiB)
+.td_uc_loop:
+    test    edi, edi
+    jz      .td_uc_done
+    test    esi, esi
+    jz      .td_uc_done
+    bsr     ecx, esi                    ; ECX = highest set bit index in rem
+    mov     eax, 1
+    shl     eax, cl                     ; EAX = aligned power-of-2 chunk size
+    sub     esi, eax
+    sub     [esp], eax                  ; cur_top -= sz
+    push    eax                         ; [esp]=sz, [esp+4]=cur_top
+    mov     ecx, ebp                    ; PHYSBASEi
+    xor     edx, edx
+    mov     eax, [esp + 4]              ; cur_top | MTRR_TYPE_UC (0x00)
+    wrmsr
+    pop     eax                         ; sz
+    neg     eax                         ; mask_lo = ~(sz - 1) = (0 - sz)
+    or      eax, 0x00000800             ; Valid = 1
+    mov     edx, ebx                    ; mask_hi = MAXPHYADDR high mask
+    mov     ecx, ebp
+    inc     ecx                         ; PHYSMASKi
+    wrmsr
+    add     ebp, 2
+    dec     edi
+    jmp     .td_uc_loop
+.td_uc_done:
+    add     esp, 4                      ; pop cur_top
+    pop     ebp
+    pop     eax                         ; IA32_MTRRCAP
+    add     esp, 4                      ; pop total_ram_bytes
+
+    ; If fixed-range MTRRs are supported (IA32_MTRRCAP[8]), map low RAM WB,
+    ; VGA VRAM (0xA0000-0xBFFFF) UC, and Option ROMs / BIOS (0xC0000-0xFFFFF) UC
+    ; so unshadowed ROMs, MMIO windows, and PAM0 transitions cannot retain stale lines.
     mov     esi, 0x00000800 | MTRR_TYPE_WB
     test    eax, (1 << 8)               ; FIX bit
     jz      .td_set_def
@@ -313,9 +404,7 @@ car_teardown_dram:
     xor     eax, eax
     xor     edx, edx
     wrmsr
-    mov     eax, 0x05050505             ; WP for Option ROM / Shadow BIOS
-    mov     edx, 0x05050505
-    mov     ecx, 0x00000268             ; FIX4K_C0000..F8000
+    mov     ecx, 0x00000268             ; FIX4K_C0000..F8000 (0xC0000..0xFFFFF = UC)
 .td_fix4k:
     wrmsr
     inc     ecx
@@ -323,11 +412,12 @@ car_teardown_dram:
     jb      .td_fix4k
     or      esi, (1 << 10)              ; DEF_TYPE.FE = 1 (enable fixed MTRRs)
 .td_set_def:
-    ; Default MTRR type WB for DRAM (0x00000000 - 0xDFFFFFFF)
+    ; Re-enable MTRRs with WB default type, then flush/invalidate before clearing CR0.CD
     mov     ecx, MSR_MTRR_DEF_TYPE
     xor     edx, edx
     mov     eax, esi
     wrmsr
+    wbinvd
 
 .teardown_nomtrr:
     mov     eax, cr0

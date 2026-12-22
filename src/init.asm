@@ -84,22 +84,21 @@ boot_firmware_boot_start:
     cmp     ax, 0x8086
     jne     .pam_warm_reset_done
     shr     eax, 16
-    ; Legacy 430/440/810/815/845/850/865/875/E7500 -> PAM0 at 0x59
+    ; Legacy 430/440/810/815/850/E7500 -> PAM0 at 0x59
+    ; Match i430FX (0x0122 in Bochs, 0x122D on silicon) BEFORE Core 0x01xx mask!
+    cmp     ax, 0x0122
+    je      .pam_warm_reset_59
+    cmp     ax, 0x122D
+    je      .pam_warm_reset_59
     cmp     ax, 0x1237
     je      .pam_warm_reset_59
     cmp     ax, 0x1250
     je      .pam_warm_reset_59
     cmp     ax, 0x1130
     je      .pam_warm_reset_59
-    cmp     ax, 0x1A30
-    je      .pam_warm_reset_59
     cmp     ax, 0x2530
     je      .pam_warm_reset_59
     cmp     ax, 0x2540
-    je      .pam_warm_reset_59
-    cmp     ax, 0x2570
-    je      .pam_warm_reset_59
-    cmp     ax, 0x2578
     je      .pam_warm_reset_59
     cmp     ax, 0x7030
     je      .pam_warm_reset_59
@@ -115,7 +114,13 @@ boot_firmware_boot_start:
     cmp     ax, 0x71A2
     jbe     .pam_warm_reset_59
 .chk_wr_9xx:
-    ; Intel 915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 (0x2580..0x2FFF) -> PAM0 at 0x90
+    ; Intel 845/865/875P/915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 -> PAM0 at 0x90
+    cmp     ax, 0x1A30
+    je      .pam_warm_reset_90
+    cmp     ax, 0x2570
+    je      .pam_warm_reset_90
+    cmp     ax, 0x2578
+    je      .pam_warm_reset_90
     cmp     ax, 0x2580
     jb      .chk_wr_core
     cmp     ax, 0x2FFF
@@ -128,7 +133,11 @@ boot_firmware_boot_start:
     je      .pam_warm_reset_80
     cmp     bx, 0x0600
     je      .pam_warm_reset_80
+    cmp     bx, 0x0A00
+    je      .pam_warm_reset_80
     cmp     bx, 0x0C00
+    je      .pam_warm_reset_80
+    cmp     bx, 0x0D00
     je      .pam_warm_reset_80
     cmp     bx, 0x1600
     je      .pam_warm_reset_80
@@ -214,6 +223,9 @@ boot_firmware_boot_start:
     mov     dword [es:CAR_HANDOFF_OFF + HO_OFF_SPD_DIMMS], 0
     mov     dword [es:CAR_HANDOFF_OFF + HO_OFF_MRC_FLAGS], 0
 
+    ; Ensure A20 is enabled before entering PM32 and accessing 0xFFFFxxxx
+    call    enable_a20
+
     ; Enter 32-bit flat protected mode for Flash-XIP romstage (4 GiB upper alias).
     ; o32 is mandatory so GDTR.base loads all 32 bits (0xFFFFxxxx) instead of 24 bits.
     o32 lgdt [cs:boot_gdt_desc]
@@ -240,16 +252,16 @@ boot_firmware_boot_start:
     add     esp, 4
 .skip_romstage:
 
-    ; Stage extended bios payload (> 56 KiB) from flash if present
-    xor     ebx, ebx                    ; EBX = fw_ext_staged (0/1)
+    ; Stage extended bios payload (> 56 KiB..65520 B) from flash if present
+    xor     ebx, ebx                    ; EBX = fw_ext_staged (0=no, 1=ok, 2=oversized error)
     mov     esi, [0xFFFF0000 + romstage_patch_hdr + 16]
     mov     ecx, [0xFFFF0000 + romstage_patch_hdr + 20]
     test    esi, esi
     jz      .no_ext_fw
     test    ecx, ecx
     jz      .no_ext_fw
-    cmp     ecx, 0x00010000
-    ja      .no_ext_fw
+    cmp     ecx, 65520
+    ja      .ext_fw_oversized
     mov     edx, ecx
     mov     edi, 0x00020000
     cld
@@ -261,6 +273,9 @@ boot_firmware_boot_start:
     rep     stosb
 .ext_zero_done:
     mov     ebx, 1
+    jmp     short .no_ext_fw
+.ext_fw_oversized:
+    mov     ebx, 2
 .no_ext_fw:
 
     ; Return to 16-bit Real Mode through 16-bit protected mode
@@ -291,13 +306,15 @@ boot_firmware_boot_start:
     mov     ecx, [CAR_HANDOFF_OFF + HO_OFF_RAM_BYTES]
     mov     al, [CAR_HANDOFF_OFF + HO_OFF_HAS_MTRR]
     mov     ah, [CAR_HANDOFF_OFF + HO_OFF_CPU_BITS]
+    mov     di, [CAR_HANDOFF_OFF + HO_OFF_HAS_CPUID]   ; low byte = has_cpuid
 
     ; Switch stack to DRAM (0x0000:0x7C00) before tearing down CAR MTRRs
-    xor     di, di
-    mov     ss, di
+    xor     bp, bp
+    mov     ss, bp
     xor     esp, esp
     mov     sp, BOOT_STACK_PTR
 
+    push    di
     push    ax
     push    bx
     push    dx
@@ -309,6 +326,7 @@ boot_firmware_boot_start:
     pop     dx
     pop     bx
     pop     ax                          ; AH = cpu_bits (32 or 64)
+    pop     di                          ; low byte = has_cpuid
 
     push    ax
     mov     ax, BOOT_FIRMWARE_SEG
@@ -317,6 +335,7 @@ boot_firmware_boot_start:
     ; Clear scratch RAM (0x0000:0x0500-0x05FF) and write handoff fields
     xor     ax, ax
     mov     es, ax
+    push    di
     mov     di, 0x0500
     push    cx
     mov     cx, 64
@@ -324,15 +343,24 @@ boot_firmware_boot_start:
     cld
     rep     stosd
     pop     cx
+    pop     di
     pop     ax
 
     mov     [es:SCRATCH_HOST_VID], bx
     mov     [es:SCRATCH_HOST_DID], dx
     mov     [es:SCRATCH_TOTAL_RAM], ecx
     mov     [es:SCRATCH_CPU_BITS], ah
+    push    ax
+    mov     ax, di
+    mov     [es:0x0505], al             ; has_cpuid (gates wbinvd in shadow trampoline)
+    pop     ax
 
     call    pic_init
     call    pit_init
+
+    ; Fail loudly if extended bios exceeded 65520 bytes instead of booting a stub
+    cmp     si, 2
+    je      ext_fw_size_err
 
     ; Print banner and shadow bios (BX = fw_ext_staged)
     push    si
@@ -342,6 +370,14 @@ boot_firmware_boot_start:
     pop     bx
 
     %include "payload_call.asm"
+
+ext_fw_size_err:
+    mov     si, msg_ext_size_err
+    call    serial_print
+    call    vga_print
+.halt_ext_size_err:
+    hlt
+    jmp     .halt_ext_size_err
 
 ; Pure 16-bit Real Mode path for 8086/80186/80286 CPUs (no 32-bit registers/ops).
 boot_16bit_fallback:
@@ -462,7 +498,107 @@ serial_print:
     pop     si
     ret
 
-; VGA text buffer output (0xB800:0000)
+; Enable A20 gate before entering PM32 and accessing 0xFFFFxxxx.
+; Probes 0x0000:0x0500 vs 0xFFFF:0x0510; tries KBC 0x64/0x60 (0xD1/0xDF) then Fast A20 (0x92 bit 1).
+enable_a20:
+    push    ax
+    push    cx
+    push    dx
+    push    ds
+    push    es
+
+    call    a20_test_enabled
+    jnc     .a20_done
+
+    ; Attempt 1: 8042 KBC output port (0xD1 / 0xDF) with bounded timeouts
+    in      al, 0x64
+    cmp     al, 0xFF
+    je      .a20_try_fast
+    call    a20_kbc_wait_ibf
+    jc      .a20_try_fast
+    mov     al, 0xD1
+    out     0x64, al
+    call    a20_kbc_wait_ibf
+    jc      .a20_try_fast
+    mov     al, 0xDF
+    out     0x60, al
+    call    a20_kbc_wait_ibf
+    mov     cx, 64
+.a20_kbc_settle:
+    in      al, 0x80
+    loop    .a20_kbc_settle
+
+    call    a20_test_enabled
+    jnc     .a20_done
+
+.a20_try_fast:
+    ; Attempt 2: Fast A20 port 0x92 bit 1 (clear bit 0 so fast reset is never triggered)
+    in      al, 0x92
+    cmp     al, 0xFF
+    je      .a20_done
+    test    al, 0x02
+    jnz     .a20_done
+    and     al, 0xFE
+    or      al, 0x02
+    out     0x92, al
+
+.a20_done:
+    pop     es
+    pop     ds
+    pop     dx
+    pop     cx
+    pop     ax
+    ret
+
+a20_kbc_wait_ibf:
+    mov     cx, 0xFFFF
+.a20_ibf_loop:
+    in      al, 0x64
+    test    al, 0x02
+    jz      .a20_ibf_ok
+    loop    .a20_ibf_loop
+    stc
+    ret
+.a20_ibf_ok:
+    clc
+    ret
+
+; CF=0 if 0x0000:0x0500 and 0xFFFF:0x0510 do not wrap; CF=1 if wrapped or low RAM unavailable.
+a20_test_enabled:
+    xor     ax, ax
+    mov     ds, ax
+    mov     ax, 0xFFFF
+    mov     es, ax
+
+    mov     ah, [ds:0x0500]
+    mov     al, [es:0x0510]
+    push    ax
+
+    mov     byte [ds:0x0500], 0x5A
+    in      al, 0x80
+    cmp     byte [ds:0x0500], 0x5A
+    jne     .a20_wrapped
+
+    mov     byte [ds:0x0500], 0x00
+    mov     byte [es:0x0510], 0xFF
+    in      al, 0x80
+    cmp     byte [ds:0x0500], 0xFF
+    je      .a20_wrapped
+
+    pop     ax
+    mov     [es:0x0510], al
+    mov     [ds:0x0500], ah
+    clc
+    ret
+
+.a20_wrapped:
+    pop     ax
+    mov     [es:0x0510], al
+    mov     [ds:0x0500], ah
+    stc
+    ret
+
+; VGA text buffer output (0xB800 color or 0xB000 mono via 0x03CC bit 0)
 vga_print:
     push    es
     push    si
@@ -478,12 +614,17 @@ vga_print:
     test    al, 0x02
     jz      .no_vga
 
+    mov     bx, 0xB000
+    test    al, 0x01
+    jz      .vga_seg_ok
+    mov     bx, VGA_TEXT_SEG
+.vga_seg_ok:
+
     xor     ax, ax
     mov     es, ax
     mov     di, [es:0x0500]
 
-    mov     ax, VGA_TEXT_SEG
-    mov     es, ax
+    mov     es, bx
 
 .loop:
     lodsb
@@ -548,3 +689,4 @@ msg_banner          db "[IPO_Boot_Firmware] Hardware initialized. Shadowing bios
 msg_copying         db "[IPO_Boot_Firmware] Shadowing ROM segment 0xF000 to DRAM...", 10, 0
 msg_cpu_16bit       db "[IPO_Boot_Firmware] 16-bit CPU detected. Bypassing 32-bit CAR/romstage.", 10, 0
 msg_ext_16bit_err    db "[IPO_Boot_Firmware] ERROR: Extended >56 KiB bios unsupported on 16-bit CPU.", 10, 0
+msg_ext_size_err     db "[IPO_Boot_Firmware] ERROR: Extended bios exceeds 65520-byte shadow limit!", 10, 0

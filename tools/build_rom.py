@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a flashable boot Firmware image.
 
-Layout for FLASH_SIZE >= 128 KiB (e.g. 128 KiB, 256 KiB, 512 KiB, 1 MiB, 4 MiB, 16 MiB):
+Layout for FLASH_SIZE >= 128 KiB (power of 2, < 4 GiB, e.g. 128 KiB..2 GiB):
   - [0x00000000 .. romstage_size)     : 32-bit Flash-XIP romstage (phys 4 GiB - FLASH_SIZE)
   - [romstage_end .. fw_offset)       : Optional extended bios (>56 KiB..64 KiB - 16 B)
   - [flash_size - 65536 .. -8192)     : 56 KiB bios bank slot (0xF000:0000..0xDFFF)
@@ -63,8 +63,8 @@ def main():
     if flash_size < 65536:
         print(f"ERROR: FLASH_SIZE must be at least 64KiB, got {flash_size} B", file=sys.stderr)
         sys.exit(1)
-    if flash_size > 0x100000000 or (flash_size & (flash_size - 1)) != 0:
-        print(f"ERROR: FLASH_SIZE ({flash_size}) must be a power of 2 <= 4 GiB!", file=sys.stderr)
+    if flash_size >= 0x100000000 or (flash_size & (flash_size - 1)) != 0:
+        print(f"ERROR: FLASH_SIZE ({flash_size}) must be a power of 2 < 4 GiB!", file=sys.stderr)
         sys.exit(1)
     if flash_size % 16 != 0:
         print(f"ERROR: FLASH_SIZE ({flash_size}) must be 16-byte aligned!", file=sys.stderr)
@@ -100,12 +100,27 @@ def main():
     # Place bios payload (<=56 KiB in 0xF000 bank, or >56 KiB..64 KiB - 16 B staged)
     fw_ext_paddr = 0
     fw_ext_size = 0
-    if args.fw_bin and os.path.isfile(args.fw_bin):
+    if args.fw_bin == "":
+        print("[build_rom] No BIOS payload specified; leaving 56 KiB bank slot empty (0xFF)")
+    else:
+        if not os.path.isfile(args.fw_bin):
+            print(f"ERROR: BIOS binary '{args.fw_bin}' not found!", file=sys.stderr)
+            sys.exit(1)
         with open(args.fw_bin, "rb") as f:
             fw_data = f.read()
         fw_size = len(fw_data)
         if fw_size > 65520:
             if fw_size >= 65536 and fw_data[fw_size - 65536 : fw_size - 65536 + 12] in (b"IPO_BIOS\x00\x00\x00\x00", b"IPO_BOOT_FW\x00"):
+                tail_bb = fw_data[fw_size - 8192 : fw_size - 16]
+                tail_hdr = tail_bb.find(b"IPORST\x00\x00")
+                if tail_hdr >= 0:
+                    if tail_hdr + 24 > len(tail_bb):
+                        print(f"ERROR: Full ROM image '{args.fw_bin}' has truncated IPORST header!", file=sys.stderr)
+                        sys.exit(1)
+                    _, _, tail_ext_paddr, tail_ext_size = struct.unpack_from("<IIII", tail_bb, tail_hdr + 8)
+                    if tail_ext_paddr != 0 or tail_ext_size != 0:
+                        print(f"ERROR: Cannot re-extract extended (>56 KiB) bios from full ROM image '{args.fw_bin}'!", file=sys.stderr)
+                        sys.exit(1)
                 print(f"[build_rom] Extracting 56 KiB bank payload from full ROM image '{args.fw_bin}'...")
                 fw_data = fw_data[fw_size - 65536 : fw_size - 8192]
                 fw_size = len(fw_data)
@@ -121,13 +136,10 @@ def main():
                 print(f"ERROR: Not enough Flash space below 0xFFFF0000 for extended bios ({fw_size} B)!", file=sys.stderr)
                 sys.exit(1)
             rom[romstage_end:romstage_end + fw_size] = fw_data
-            # Mirror magic header into the 0xF000 bank slot
-            rom[fw_offset:fw_offset + 12] = fw_data[:12]
+            # Leave 0xF000 bank slot empty (0xFF) so unshadowed ROM cannot false-pass magic checks
             fw_ext_paddr = flash_phys_base + romstage_end
             fw_ext_size = fw_size
             print(f"[build_rom] Embedding Extended BIOS (>56 KiB): {args.fw_bin} ({fw_size} B) at phys 0x{fw_ext_paddr:08X}")
-    else:
-        print(f"[build_rom] No BIOS binary provided; leaving bank slot as 0xFF")
 
     # Place 16-bit bootblock and patch 'IPORST\0\0' descriptor
     if not os.path.isfile(args.init_bin):
@@ -144,6 +156,9 @@ def main():
     hdr_idx = init_data.find(b"IPORST\x00\x00")
     if hdr_idx < 0:
         print("ERROR: init.bin missing 'IPORST\\x00\\x00' patch header!", file=sys.stderr)
+        sys.exit(1)
+    if hdr_idx + 24 > len(init_data):
+        print(f"ERROR: init.bin 'IPORST\\x00\\x00' header truncated at offset {hdr_idx} (len {len(init_data)})!", file=sys.stderr)
         sys.exit(1)
     struct.pack_into("<IIII", init_data, hdr_idx + 8,
                      romstage_paddr, romstage_size, fw_ext_paddr, fw_ext_size)

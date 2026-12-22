@@ -36,9 +36,21 @@ boot_firmware_render_screen:
     push    si
     push    di
     push    ax
+    push    bx
+    push    dx
 
-    mov     ax, VGA_TEXT_SEG
-    mov     es, ax
+    mov     dx, 0x03CC
+    in      al, dx
+    cmp     al, 0xFF
+    je      .render_no_vga
+    test    al, 0x02
+    jz      .render_no_vga
+    mov     bx, 0xB000
+    test    al, 0x01
+    jz      .render_seg_ok
+    mov     bx, VGA_TEXT_SEG
+.render_seg_ok:
+    mov     es, bx
 
     xor     di, di
     mov     si, str_title
@@ -90,6 +102,9 @@ boot_firmware_render_screen:
     mov     ah, 0x07
     call    .draw_str
 
+.render_no_vga:
+    pop     dx
+    pop     bx
     pop     ax
     pop     di
     pop     si
@@ -115,7 +130,13 @@ vga_hardware_init:
     push    dx
     push    ax
 
-    ; Misc Output: 28 MHz clock, 0x3D4 CRTC I/O, RAM enabled
+    ; Bail out cleanly if no VGA hardware responds
+    mov     dx, 0x03CC
+    in      al, dx
+    cmp     al, 0xFF
+    je      .vga_init_done
+
+    ; Misc Output: 28 MHz clock, 0x3D4 CRTC I/O (bit 0=1 -> 0xB8000), RAM enabled
     mov     dx, 0x03C2
     mov     al, 0x67
     out     dx, al
@@ -255,6 +276,7 @@ vga_hardware_init:
     mov     al, 0x20
     out     dx, al
 
+.vga_init_done:
     pop     ax
     pop     dx
     pop     cx
@@ -269,14 +291,29 @@ vga_clear_screen:
     push    di
     push    cx
     push    ax
+    push    bx
+    push    dx
 
-    mov     ax, VGA_TEXT_SEG
-    mov     es, ax
+    mov     dx, 0x03CC
+    in      al, dx
+    cmp     al, 0xFF
+    je      .clear_no_vga
+    test    al, 0x02
+    jz      .clear_no_vga
+    mov     bx, 0xB000
+    test    al, 0x01
+    jz      .clear_seg_ok
+    mov     bx, VGA_TEXT_SEG
+.clear_seg_ok:
+    mov     es, bx
     xor     di, di
     mov     cx, 80 * 25
     mov     ax, 0x0720
     rep     stosw
 
+.clear_no_vga:
+    pop     dx
+    pop     bx
     pop     ax
     pop     cx
     pop     di
@@ -289,14 +326,17 @@ serial_tx_char:
     push    cx
     mov     ah, al
     mov     dx, COM1_PORT + 5
+    in      al, dx
+    cmp     al, 0xFF
+    je      .done
     mov     cx, 0xFFFF
 .wait:
-    in      al, dx
     test    al, 0x20
     jnz     .ready
     dec     cx
-    jnz     .wait
-    jmp     .done
+    jz      .done
+    in      al, dx
+    jmp     .wait
 .ready:
     mov     al, ah
     mov     dx, COM1_PORT

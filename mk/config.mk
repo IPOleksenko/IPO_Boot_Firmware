@@ -27,7 +27,7 @@ TARGET_ROM  := $(BOOT_FIRMWARE_BIN)
 ASM_FLAGS := -f bin -I$(INC) -I$(SRC)
 ASM_ELF_FLAGS := -f elf32 -I$(INC) -I$(SRC)
 ROMSTAGE_CFLAGS := -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -Os \
-	-ffreestanding -fno-pic -fno-pie -fno-builtin -nostdlib -nostartfiles \
+	-ffreestanding -fno-pic -fno-pie -fno-builtin -fno-stack-protector -nostdlib -nostartfiles \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I$(SRC)
 
 # Emulator arguments

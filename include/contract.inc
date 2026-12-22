@@ -88,7 +88,7 @@ PAM_RW              equ 0x30        ; reads/writes -> DRAM
 
 HOST_DRAMC          equ 0x57
 HOST_DRB0           equ 0x60
-HOST_DRAMT          equ 0x68
+HOST_DRAMT          equ 0x58        ; i440FX DRAMT (0x68 is FDHC)
 HOST_RPS            equ 0x74
 HOST_SDRAMC         equ 0x76
 HOST_PGPOL          equ 0x78

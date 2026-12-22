@@ -142,15 +142,23 @@ static inline void pci_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg
 }
 
 static inline uint8_t cmos_read(uint8_t reg) {
-    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u)); /* mask NMI during early CMOS access */
+    /* Port 0x70 is write-only on PC hardware; mask NMI only during the 0x70/0x71 pair,
+     * then unmask bit 7 by parking the index on read-only Status Register D (0x0D). */
+    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u));
     io_delay();
-    return inb(CMOS_DATA_PORT);
+    uint8_t val = inb(CMOS_DATA_PORT);
+    io_delay();
+    outb(CMOS_INDEX_PORT, 0x0Du);
+    return val;
 }
 
 static inline void cmos_write(uint8_t reg, uint8_t val) {
-    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u)); /* mask NMI during early CMOS access */
+    /* Port 0x70 is write-only; mask NMI during the 0x70/0x71 pair, then unmask on 0x0D. */
+    outb(CMOS_INDEX_PORT, (uint8_t)(reg | 0x80u));
     io_delay();
     outb(CMOS_DATA_PORT, val);
+    io_delay();
+    outb(CMOS_INDEX_PORT, 0x0Du);
 }
 
 typedef uint8_t (*pci_fn_cb_t)(uint8_t bus, uint8_t dev, uint8_t fn, uint32_t id, void *ctx);

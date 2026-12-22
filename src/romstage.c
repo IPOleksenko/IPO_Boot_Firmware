@@ -90,7 +90,9 @@ void *rs_malloc(size_t size) {
 void rs_free(void *ptr) {
     if (!ptr) return;
     uintptr_t addr = (uintptr_t)ptr;
-    if (addr < (uintptr_t)rs_heap_first() + sizeof(rs_blk_hdr_t) || addr >= rs_heap_end()) {
+    if ((addr & 15u) != 0u ||
+        addr < (uintptr_t)rs_heap_first() + sizeof(rs_blk_hdr_t) ||
+        addr >= rs_heap_end()) {
         return;
     }
     rs_blk_hdr_t *blk = (rs_blk_hdr_t *)(addr - sizeof(rs_blk_hdr_t));
@@ -105,8 +107,12 @@ void *rs_realloc(void *ptr, size_t new_size) {
         rs_free(ptr);
         return NULL;
     }
+    rs_heap_hdr_t *hh = (rs_heap_hdr_t *)(uintptr_t)CAR_HEAP_BASE;
+    if (hh->magic != RS_HEAP_MAGIC) return NULL;
     uintptr_t addr = (uintptr_t)ptr;
-    if (addr < (uintptr_t)rs_heap_first() + sizeof(rs_blk_hdr_t) || addr >= rs_heap_end()) {
+    if ((addr & 15u) != 0u ||
+        addr < (uintptr_t)rs_heap_first() + sizeof(rs_blk_hdr_t) ||
+        addr >= rs_heap_end()) {
         return NULL;
     }
     rs_blk_hdr_t *blk = (rs_blk_hdr_t *)(addr - sizeof(rs_blk_hdr_t));
@@ -131,9 +137,8 @@ void *rs_realloc(void *ptr, size_t new_size) {
 }
 
 void rs_serial_init(void) {
-    /* Probe COM1 scratchpad register */
-    outb(COM1_PORT + 7u, 0xA5u);
-    if (inb(COM1_PORT + 7u) != 0xA5u) {
+    /* Detect absent COM1 without requiring 16550 scratchpad (+7), supporting 8250/16450 too. */
+    if (inb(COM1_PORT + 5u) == 0xFFu) {
         return;
     }
     outb(COM1_PORT + 1u, 0x00u);
@@ -141,7 +146,7 @@ void rs_serial_init(void) {
     outb(COM1_PORT + 0u, 0x01u); /* 115200 baud */
     outb(COM1_PORT + 1u, 0x00u);
     outb(COM1_PORT + 3u, 0x03u); /* 8N1 */
-    outb(COM1_PORT + 2u, 0xC7u); /* FIFO */
+    outb(COM1_PORT + 2u, 0xC7u); /* FIFO (ignored harmlessly on 8250/16450) */
     outb(COM1_PORT + 4u, 0x0Bu); /* DTR/RTS/OUT2 */
 }
 

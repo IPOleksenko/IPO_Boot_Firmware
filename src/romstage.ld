@@ -13,6 +13,7 @@ SECTIONS
 
     .rodata : ALIGN(4) {
         *(.rodata*)
+        *(.data.rel.ro*)
     }
 
     .data : ALIGN(4) {
@@ -23,6 +24,8 @@ SECTIONS
         *(.bss*)
         *(COMMON)
     }
+
+    ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "romstage must be pure Flash-XIP with empty .data and .bss")
 
     /DISCARD/ : {
         *(.note*)

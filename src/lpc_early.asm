@@ -51,6 +51,8 @@ lpc_early_flash_decode:
     je      .piix_setup
     cmp     ax, 0x7198                  ; Intel 440MX
     je      .piix_setup
+    cmp     ax, 0x7600                  ; PIIX5 (82372FB)
+    je      .piix_setup
     cmp     ax, 0x2400                  ; ICH/PCH LPC bridges
     jae     .ich_setup
     jmp     .lpc_scan_next
@@ -58,66 +60,71 @@ lpc_early_flash_decode:
 .ich_setup:
     mov     bl, 2                       ; LPC bridge found
 
-    ; Program LPC_IO_DEC (0x80: COMA=3F8, COMB=2F8) + LPC_EN (0x82: COMA/B, KBC, CNF1, CNF2)
+    ; Branch BEFORE writing 0x80/0x82:
+    ;   ICH6+ (DID >= 0x2640): LPC_IO_DEC (0x80), LPC_EN (0x82), BIOS_DEC_EN1 (0xD8).
+    ;   ICH1..ICH5 / 6300ESB (0x2410..0x25A1): COM_DEC (0xE0), FWH_DEC_EN1 (0xE3), LPC_EN (0xE6).
+    cmp     ax, 0x2640
+    jb      .ich_early_fwh
+
+    ; ICH6+: LPC_IO_DEC (0x80: COMA=3F8, COMB=2F8) + LPC_EN (0x82: COMA/B, KBC, CNF1, CNF2)
     mov     eax, edi
     or      eax, 0x80
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
     in      eax, dx
-    and     eax, 0xFFFFFF00             ; COMA_DEC[2:0] = 000 (0x3F8)
+    and     eax, 0xFFFFFF88             ; COMA_DEC[2:0]=000 (3F8), preserve reserved bits [3],[7]
     or      eax, 0x34030010             ; LPC_EN bits 0,1,10,12,13 + COMB=0x2F8
-    mov     dx, PCI_CONFIG_ADDR
     mov     ecx, eax
     mov     eax, edi
     or      eax, 0x80
+    mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
     mov     eax, ecx
     out     dx, eax
 
-    ; Enable flash decode ranges: ICH6+ (DID >= 0x2640) uses BIOS_DEC_EN1 at 0xD8 (16-bit),
-    ; whereas ICH1..ICH5 use FWH_DEC_EN1 at 0xE3 (8-bit).
-    mov     eax, edi
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    shr     eax, 16
-    cmp     ax, 0x2640
-    jb      .ich_early_fwh
+    ; ICH6+: BIOS_DEC_EN1 at 0xD8 (16-bit)
     mov     eax, edi
     or      eax, 0xD8
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    or      eax, 0x0000FFFF
-    mov     ecx, eax
-    mov     eax, edi
-    or      eax, 0xD8
-    mov     dx, PCI_CONFIG_ADDR
-    out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    mov     eax, ecx
-    out     dx, eax
+    in      ax, dx
+    or      ax, 0xFFFF
+    out     dx, ax
     jmp     .lpc_done
+
 .ich_early_fwh:
+    ; ICH1..ICH5 / 6300ESB: COM_DEC at byte 0xE0 (COMA=3F8, COMB=2F8)
     mov     eax, edi
     or      eax, 0xE0
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
     mov     dx, PCI_CONFIG_DATA
-    in      eax, dx
-    or      eax, 0xFF000000             ; FWH_DEC_EN1 at byte 0xE3
-    mov     ecx, eax
+    in      al, dx
+    and     al, 0x88
+    or      al, 0x10
+    out     dx, al
+
+    ; ICH1..ICH5 / 6300ESB: FWH_DEC_EN1 at byte 0xE3
     mov     eax, edi
     or      eax, 0xE0
     mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
-    mov     dx, PCI_CONFIG_DATA
-    mov     eax, ecx
+    mov     dx, PCI_CONFIG_DATA + 3
+    mov     al, 0xFF
+    out     dx, al
+
+    ; ICH1..ICH5 / 6300ESB: LPC_EN at word 0xE6 (COMA/B, KBC, CNF1, CNF2)
+    mov     eax, edi
+    or      eax, 0xE4
+    mov     dx, PCI_CONFIG_ADDR
     out     dx, eax
+    mov     dx, PCI_CONFIG_DATA + 2
+    in      ax, dx
+    or      ax, 0x3403
+    out     dx, ax
     jmp     .lpc_done
 
 .piix_setup:
@@ -175,6 +182,7 @@ sio_probe_and_enable_port:
     ; Output: CF=0 with AX=chip ID if found, CF=1 otherwise
     push    bx
     push    cx
+    xor     cx, cx
 
     ; Unlock key 1 (0x87, 0x87)
     mov     al, 0x87
@@ -234,6 +242,7 @@ sio_probe_and_enable_port:
     mov     al, 0xAA
 .ite_2e:
     out     dx, al
+    mov     cl, 1                       ; Track ITE unlock mode for proper exit in .not_found
 
     mov     al, 0x20
     call    sio_read_reg
@@ -310,8 +319,16 @@ sio_probe_and_enable_port:
     ret
 
 .not_found:
+    cmp     cl, 1
+    jne     .not_found_aa
+    mov     ah, 0x02
+    mov     al, 0x02
+    call    sio_write_reg
+    jmp     short .not_found_done
+.not_found_aa:
     mov     al, 0xAA
     out     dx, al
+.not_found_done:
     xor     ax, ax
     stc
     pop     cx

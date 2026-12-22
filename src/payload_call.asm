@@ -61,8 +61,9 @@ shadow_and_boot:
     jmp     SHADOW_TRAMP_SEG:SHADOW_TRAMP_OFF
 
 shadow_trampoline:
-    ; Preserve BX (fw_ext_staged) so non-Intel host bridges also copy staged >56 KiB payload.
+    ; Preserve BX (fw_ext_staged) and clear pam_verified flag (0x0504).
     mov     [0x0502], bx
+    mov     byte [0x0504], 0
 
     ; Program PAM0 only on supported 0x8086 host bridges (keeps 8086/286 path 16-bit safe)
     mov     ax, [SCRATCH_HOST_VID]
@@ -72,22 +73,21 @@ shadow_trampoline:
     test    ax, ax
     jz      .non_intel_shadow
 
-    ; Legacy Intel chipsets (430/440/810/815/845/850/865/875/E7500) -> PAM0 at 0x59
+    ; Legacy Intel chipsets (430/440/810/815/850/E7500) -> PAM0 at 0x59
+    ; Match i430FX (0x0122 in Bochs, 0x122D on silicon) BEFORE Core 0x01xx mask!
+    cmp     ax, 0x0122
+    je      .std_pam
+    cmp     ax, 0x122D
+    je      .std_pam
     cmp     ax, 0x1237
     je      .std_pam
     cmp     ax, 0x1250
     je      .std_pam
     cmp     ax, 0x1130
     je      .std_pam
-    cmp     ax, 0x1A30
-    je      .std_pam
     cmp     ax, 0x2530
     je      .std_pam
     cmp     ax, 0x2540
-    je      .std_pam
-    cmp     ax, 0x2570
-    je      .std_pam
-    cmp     ax, 0x2578
     je      .std_pam
     cmp     ax, 0x7030
     je      .std_pam
@@ -103,7 +103,13 @@ shadow_trampoline:
     cmp     ax, 0x71A2
     jbe     .std_pam
 .chk_pam_9xx:
-    ; Intel 915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 (0x2580..0x2FFF) -> PAM0 at 0x90
+    ; Intel 845/865/875P/915/925/945/965/Q35/G3x/P3x/G4x/X38/X48 -> PAM0 at 0x90
+    cmp     ax, 0x1A30
+    je      .q35_pam
+    cmp     ax, 0x2570
+    je      .q35_pam
+    cmp     ax, 0x2578
+    je      .q35_pam
     cmp     ax, 0x2580
     jb      .chk_pam_core
     cmp     ax, 0x2FFF
@@ -116,7 +122,11 @@ shadow_trampoline:
     je      .core_pam
     cmp     di, 0x0600
     je      .core_pam
+    cmp     di, 0x0A00
+    je      .core_pam
     cmp     di, 0x0C00
+    je      .core_pam
+    cmp     di, 0x0D00
     je      .core_pam
     cmp     di, 0x1600
     je      .core_pam
@@ -137,7 +147,7 @@ shadow_trampoline:
 
 .non_intel_shadow:
     ; If extended >56 KiB payload was staged to 0x2000:0000 on a non-Intel chipset,
-    ; attempt copying it into writable 0xF000:0000 before magic check.
+    ; attempt copying it into writable 0xF000:0000 before verify/magic checks.
     cmp     word [0x0502], 0
     je      .enter_shadow
     cld
@@ -149,7 +159,12 @@ shadow_trampoline:
     xor     di, di
     mov     cx, FW_COPY_WORDS - 8
     rep     movsw
-    jmp     short .enter_shadow
+    xor     ax, ax
+    mov     ds, ax
+    cmp     byte [0x0505], 0
+    je      .enter_shadow
+    wbinvd
+    jmp     .enter_shadow
 
 .q35_pam:
     mov     esi, HOST_BRIDGE_PCI_ADDR + (HOST_PAM0_EXT & 0xFC)
@@ -195,6 +210,13 @@ shadow_trampoline:
     mov     cx, FW_COPY_WORDS - 8
     rep     movsw
 .shadow_copy_done:
+    xor     ax, ax
+    mov     ds, ax
+    ; Flush dirty shadow writes before locking PAM0 read-only (guarded by has_cpuid)
+    cmp     byte [0x0505], 0
+    je      .skip_wbinvd_rw
+    wbinvd
+.skip_wbinvd_rw:
 
     ; Restore PCI config address and lock shadow DRAM read-only (PAM_RE)
     pop     eax
@@ -209,18 +231,29 @@ shadow_trampoline:
     in      al, dx
     and     al, 0x30
     cmp     al, PAM_RE
-    je      .enter_shadow
-    xor     ax, ax
-    mov     ds, ax
+    je      .pam_lock_ok
     mov     si, TRAMP_ADDR(tramp_msg_pam_fail)
     call    .tramp_serial_print
     call    .tramp_vga_print
-    jmp     short .tramp_halt
+    jmp     .tramp_halt
+
+.pam_lock_ok:
+    mov     byte [0x0504], 1            ; pam_verified = 1
+    ; Invalidate stale ROM lines in I-cache/D-cache after PAM0 lock
+    cmp     byte [0x0505], 0
+    je      .enter_shadow
+    wbinvd
 
 .enter_shadow:
     xor     ax, ax
     mov     ds, ax
+    cmp     byte [0x0504], 1
+    jne     .msg_no_pam
     mov     si, TRAMP_ADDR(tramp_msg_shadow_ok)
+    jmp     short .print_shadow_status
+.msg_no_pam:
+    mov     si, TRAMP_ADDR(tramp_msg_shadow_nopam)
+.print_shadow_status:
     call    .tramp_serial_print
     call    .tramp_vga_print
 
@@ -232,20 +265,43 @@ shadow_trampoline:
     xor     di, di
     mov     cx, 12
     repe    cmpsb
-    je      .tramp_fw_valid
+    je      .tramp_check_copy
 
     mov     si, TRAMP_ADDR(tramp_magic_boot_firmware)
     xor     di, di
     mov     cx, 12
     repe    cmpsb
-    je      .tramp_fw_valid
+    je      .tramp_check_copy
 
     mov     si, TRAMP_ADDR(tramp_msg_fw_invalid)
     call    .tramp_serial_print
     call    .tramp_vga_print
-    jmp     short .tramp_halt
+    jmp     .tramp_halt
+
+.tramp_check_copy:
+    ; Verify full 65520-byte shadowed image (including entry dword at 0x000C)
+    ; matches staging buffer at 0x2000:0000 (16-bit safe for all CPUs).
+    mov     ax, SHADOW_STAGE_SEG
+    mov     ds, ax
+    mov     ax, FW_SHADOW_SEG
+    mov     es, ax
+    xor     si, si
+    xor     di, di
+    mov     cx, FW_COPY_WORDS - 8
+    cld
+    repe    cmpsw
+    je      .tramp_fw_valid
+
+    xor     ax, ax
+    mov     ds, ax
+    mov     si, TRAMP_ADDR(tramp_msg_verify_fail)
+    call    .tramp_serial_print
+    call    .tramp_vga_print
+    jmp     .tramp_halt
 
 .tramp_fw_valid:
+    xor     ax, ax
+    mov     ds, ax
     mov     si, TRAMP_ADDR(tramp_msg_fw_ok)
     call    .tramp_serial_print
     call    .tramp_vga_print
@@ -337,12 +393,17 @@ shadow_trampoline:
     test    al, 0x02
     jz      .tramp_no_vga
 
+    mov     bx, 0xB000
+    test    al, 0x01
+    jz      .tramp_vga_seg_ok
+    mov     bx, VGA_TEXT_SEG
+.tramp_vga_seg_ok:
+
     xor     ax, ax
     mov     es, ax
     mov     di, [es:0x0500]
 
-    mov     ax, VGA_TEXT_SEG
-    mov     es, ax
+    mov     es, bx
 
 .tramp_vga_loop:
     lodsb
@@ -385,11 +446,13 @@ shadow_trampoline:
     pop     es
     ret
 
-tramp_msg_shadow_ok  db "[IPO_Boot_Firmware] Shadow RAM locked (read-only). PAM verified.", 10, 0
-tramp_msg_pam_fail   db "[IPO_Boot_Firmware] ERROR: PAM0 read-only lock verification failed!", 10, 0
-tramp_msg_fw_ok      db "[IPO_Boot_Firmware] BIOS magic validated. Jumping to 0xF000:000C", 10, 0
-tramp_msg_fw_invalid db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
-tramp_msg_halted     db "[IPO_Boot_Firmware] System halted.", 10, 0
+tramp_msg_shadow_ok    db "[IPO_Boot_Firmware] Shadow RAM locked (read-only). PAM verified.", 10, 0
+tramp_msg_shadow_nopam db "[IPO_Boot_Firmware] PAM0 unchanged (unknown/non-Intel host bridge); verifying payload...", 10, 0
+tramp_msg_pam_fail     db "[IPO_Boot_Firmware] ERROR: PAM0 read-only lock verification failed!", 10, 0
+tramp_msg_fw_ok        db "[IPO_Boot_Firmware] BIOS magic & shadow copy verified. Jumping to 0xF000:000C", 10, 0
+tramp_msg_fw_invalid   db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch!", 10, 0
+tramp_msg_verify_fail  db "[IPO_Boot_Firmware] ERROR: Shadow RAM copy verification mismatch!", 10, 0
+tramp_msg_halted       db "[IPO_Boot_Firmware] System halted.", 10, 0
 tramp_magic_bios db "IPO_BIOS", 0, 0, 0, 0
 tramp_magic_boot_firmware  db "IPO_BOOT_FW", 0
 shadow_trampoline_end:
