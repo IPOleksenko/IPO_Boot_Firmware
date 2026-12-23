@@ -472,6 +472,20 @@ shadow_trampoline:
     xor     ax, ax
     mov     es, ax
     mov     [es:0x0500], di
+    shr     di, 1
+    mov     dx, 0x03D4
+    mov     al, 0x0E
+    out     dx, al
+    inc     dx
+    mov     ax, di
+    mov     al, ah
+    out     dx, al
+    dec     dx
+    mov     al, 0x0F
+    out     dx, al
+    inc     dx
+    mov     ax, di
+    out     dx, al
 
 .tramp_no_vga:
     pop     dx

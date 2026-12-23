@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 #define HO_MAGIC_VAL        0x524F5049u /* "IPOR" */
+#define CAR_HANDOFF_PADDR   0x00070040u
 #define CAR_HEAP_BASE       0x00070200u
 #define CAR_HEAP_SIZE       0x00003E00u
 #define MAX_TOLUD_MB        3584u
@@ -60,6 +61,9 @@ typedef struct __attribute__((packed)) {
     uint32_t mrc_mode_flags;
     uint8_t  cpu_max_bits;
     uint8_t  has_long_mode;
+    uint16_t vga_cursor;
+    uint8_t  vga_ready;
+    uint8_t  vga_mono;
 } romstage_handoff_t;
 
 static inline uint8_t inb(uint16_t port) {
@@ -186,6 +190,8 @@ static inline uint8_t pci_for_each_fn(uint8_t bus, pci_fn_cb_t cb, void *ctx) {
 }
 
 void rs_serial_init(void);
+void rs_vga_init(romstage_handoff_t *ho);
+void rs_vga_putc(char c);
 void rs_putc(char c);
 void rs_puts(const char *s);
 void rs_hex16(uint16_t v);

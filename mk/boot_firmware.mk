@@ -35,8 +35,12 @@ $(BIN)/romstage_mrc.o: $(SRC)/romstage_mrc.c $(SRC)/romstage_hw.h FORCE
 	@mkdir -p $(BIN)
 	$(CC) $(ROMSTAGE_CFLAGS) -std=gnu11 -c $< -o $@
 
-$(BIN)/romstage.elf: $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o $(SRC)/romstage.ld FORCE
-	$(LD) -m elf_i386 --oformat elf32-i386 -T $(SRC)/romstage.ld --defsym ROMSTAGE_BASE=$(ROMSTAGE_BASE) -nostdlib -o $@ $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o
+$(BIN)/romstage_vga.o: $(SRC)/romstage_vga.c $(SRC)/romstage_hw.h FORCE
+	@mkdir -p $(BIN)
+	$(CC) $(ROMSTAGE_CFLAGS) -std=gnu11 -c $< -o $@
+
+$(BIN)/romstage.elf: $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o $(BIN)/romstage_vga.o $(SRC)/romstage.ld FORCE
+	$(LD) -m elf_i386 --oformat elf32-i386 -T $(SRC)/romstage.ld --defsym ROMSTAGE_BASE=$(ROMSTAGE_BASE) -nostdlib -o $@ $(BIN)/romstage_entry.o $(BIN)/romstage.o $(BIN)/romstage_mrc.o $(BIN)/romstage_vga.o
 
 $(BIN)/romstage.bin: $(BIN)/romstage.elf FORCE
 	$(OBJCOPY) -O binary $< $@

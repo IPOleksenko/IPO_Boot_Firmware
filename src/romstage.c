@@ -151,6 +151,7 @@ void rs_serial_init(void) {
 }
 
 void rs_putc(char c) {
+    rs_vga_putc(c);
     uint8_t lsr = inb(COM1_PORT + 5u);
     if (lsr == 0xFFu) return; /* no COM1 UART present — avoid 65535-poll stall */
     if (c == '\n') {
@@ -280,6 +281,7 @@ void romstage_main(romstage_handoff_t *ho) {
     }
 
     rs_heap_init();
+    rs_vga_init(ho);
     rs_puts("[IPO_Boot_Firmware] 32-bit romstage XIP active\n");
     print_lpc_superio(ho);
     print_cpu_identity(ho);

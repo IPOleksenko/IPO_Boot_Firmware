@@ -211,6 +211,9 @@ boot_firmware_boot_start:
     mov     [es:CAR_HANDOFF_OFF + HO_OFF_CPU_BITS], al
     mov     al, [es:CAR_HAS_LM]
     mov     [es:CAR_HANDOFF_OFF + HO_OFF_HAS_LM], al
+    mov     word [es:CAR_HANDOFF_OFF + HO_OFF_VGA_CURSOR], 0
+    mov     byte [es:CAR_HANDOFF_OFF + HO_OFF_VGA_READY], 0
+    mov     byte [es:CAR_HANDOFF_OFF + HO_OFF_VGA_MONO], 0
     mov     ax, [es:CAR_SUPERIO_PORT]
     mov     [es:CAR_HANDOFF_OFF + HO_OFF_SIO_PORT], ax
     mov     ax, [es:CAR_SUPERIO_ID]
@@ -283,13 +286,15 @@ boot_firmware_boot_start:
     mov     al, [CAR_HANDOFF_OFF + HO_OFF_HAS_MTRR]
     mov     ah, [CAR_HANDOFF_OFF + HO_OFF_CPU_BITS]
     mov     di, [CAR_HANDOFF_OFF + HO_OFF_HAS_CPUID]   ; low byte = has_cpuid
+    mov     bp, [CAR_HANDOFF_OFF + HO_OFF_VGA_CURSOR]
 
     ; Switch stack to DRAM (0x0000:0x7C00) before tearing down CAR MTRRs
-    xor     bp, bp
-    mov     ss, bp
+    xor     cx, cx
+    mov     ss, cx
     xor     esp, esp
     mov     sp, BOOT_STACK_PTR
 
+    push    bp
     push    di
     push    ax
     push    bx
@@ -303,6 +308,7 @@ boot_firmware_boot_start:
     pop     bx
     pop     ax                          ; AH = cpu_bits (32 or 64)
     pop     di                          ; low byte = has_cpuid
+    pop     bp                          ; saved VGA text cursor offset
 
     push    ax
     mov     ax, BOOT_FIRMWARE_SEG
@@ -322,6 +328,7 @@ boot_firmware_boot_start:
     pop     di
     pop     ax
 
+    mov     [es:0x0500], bp             ; preserve VGA text cursor across scratch clear
     mov     [es:SCRATCH_HOST_VID], bx
     mov     [es:SCRATCH_HOST_DID], dx
     mov     [es:SCRATCH_TOTAL_RAM], ecx
@@ -610,6 +617,21 @@ vga_print:
     xor     ax, ax
     mov     es, ax
     mov     [es:0x0500], di
+    ; Update VGA CRTC hardware cursor position
+    shr     di, 1
+    mov     dx, 0x03D4
+    mov     al, 0x0E
+    out     dx, al
+    inc     dx
+    mov     ax, di
+    mov     al, ah
+    out     dx, al
+    dec     dx
+    mov     al, 0x0F
+    out     dx, al
+    inc     dx
+    mov     ax, di
+    out     dx, al
 
 .no_vga:
     pop     dx
