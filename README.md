@@ -61,7 +61,7 @@ make clean
 # Run Boot Firmware in QEMU
 make run
 
-# Run with a separate BIOS image (accepts build/.bin/bios.bin or 256 KiB build/bios.bin)
+# Run with a separate BIOS image (build/bios.bin, 256 KiB)
 make run BIOS=path/to/bios.bin
 
 # Run with an OS disk image
