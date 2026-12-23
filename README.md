@@ -6,7 +6,7 @@ Independent bare-metal x86 Boot Firmware (Reset Vector Initializer) for PC-AT co
 
 ## 📋 Architecture & Boot Flow
 
-`IPO_Boot_Firmware` serves as the initial entry point for the bare-metal x86 boot process. It executes directly from the CPU hardware reset vector (`0xFFFFFFF0`, mapped to `0xF000:0xFFF0` in real mode) in a configurable Flash image (`FLASH_SIZE`, `4 MiB` by default).
+`IPO_Boot_Firmware` serves as the initial entry point for the bare-metal x86 boot process. It executes directly from the CPU hardware reset vector (`0xFFFFFFF0`, mapped to `0xF000:0xFFF0` in real mode) in a configurable Flash image (`FLASH_SIZE`, `128 KiB` by default).
 
 ```text
 CPU Hardware Reset (CS:IP = F000:FFF0, Phys: 0xFFFFFFF0)
@@ -84,16 +84,16 @@ Additional `make run` variables supported in `mk/config.mk`:
 ### Packaging for Physical Hardware & SPI Flash
 `make` generates a single unified binary `build/boot_firmware.bin` ready for physical hardware. Standard IEC suffixes (`GiB`, `MiB`, `KiB`, `B`) and hexadecimal byte counts are supported:
 ```bash
-# Default build generates a 4 MiB flash image ready for physical SPI flash chips:
+# Default build generates the smallest allowed 128 KiB flash image:
 make
 
-# Standard and non-standard sizes supported:
-make FLASH_SIZE=256KiB    # 256 KiB parallel flash
-make FLASH_SIZE=128KiB    # Minimal 128 KiB ROM with 32-bit romstage
-make FLASH_SIZE=384KiB    # Non-standard 384 KiB size
-make FLASH_SIZE=1.5MiB    # Decimal size suffix (1.5 MiB = 1536 KiB)
-make FLASH_SIZE=3MiB      # Non-power-of-two (3 MiB)
-make FLASH_SIZE=4MiB      # Standard 4 MiB SPI Flash (default)
+# Power-of-two flash sizes supported (< 4 GiB):
+make FLASH_SIZE=128KiB    # Minimal 128 KiB ROM (default)
+make FLASH_SIZE=256KiB    # 256 KiB flash
+make FLASH_SIZE=512KiB    # 512 KiB flash
+make FLASH_SIZE=1MiB      # 1 MiB flash
+make FLASH_SIZE=2MiB      # 2 MiB flash
+make FLASH_SIZE=4MiB      # 4 MiB SPI Flash
 make FLASH_SIZE=8MiB      # 8 MiB SPI Flash
 make FLASH_SIZE=16MiB     # 16 MiB SPI Flash
 make FLASH_SIZE=0x400000  # Hexadecimal byte notation
@@ -113,10 +113,9 @@ make run AUDIO=none ...   # Disable audio connection
 
 | File | Size | Description |
 | :--- | :--- | :--- |
-| `build/boot_firmware.bin` | Configurable (`FLASH_SIZE`, min `128 KiB` with `romstage`, default `4 MiB` / `4,194,304 B`) | Single unified ROM image ready for physical SPI flash programming and QEMU emulation |
+| `build/boot_firmware.bin` | Configurable (`FLASH_SIZE`, min & default `128 KiB` / `131,072 B`) | Single unified ROM image ready for SPI flash programming and QEMU emulation |
 | `build/.bin/romstage.bin` | Flash-XIP (zero `.data`/`.bss`) | 32-bit hardware/MRC initializer mapped at `4 GiB - FLASH_SIZE` |
 | `build/.bin/init.bin` | `<= 8 KiB` (`8,176 B` before reset vector) | Compact 16-bit early-init bootblock (`init.asm`, `lpc_early.asm`, `car.asm`, `pic.asm`, `pit.asm`) |
-| `build/.bin/payload.bin` | `<= 56 KiB` | Built-in diagnostic payload (`payload.asm`, magic `"IPO_Boot_Firmware"`) |
 | `build/.bin/reset.bin` | `16 B` | Assembled x86 Reset Vector (`reset.asm`) |
 
 ---
@@ -128,7 +127,7 @@ The build places `romstage.bin` at offset `0` (`4 GiB - FLASH_SIZE`) and anchors
 | File Offset (`FLASH_SIZE=256KiB`) | Linear Phys (4 GiB Alias) | Real-Mode Alias | Component / Content |
 | :--- | :--- | :--- | :--- |
 | `0x00000` | `0xFFFC0000` | — | **32-bit Flash-XIP `romstage.bin`** |
-| `0x30000` | `0xFFFF0000` | `0xF000:0x0000` | **56 KiB Bank Slot** (`0xFF` with `EMPTY_SLOT=1`, or `payload.bin`) |
+| `0x30000` | `0xFFFF0000` | `0xF000:0x0000` | **56 KiB Blank Flash Slot** (`0xFF`, target bank for external BIOS) |
 | `0x3E000` | `0xFFFFE000` | `0xF000:0xE000` | **Compact Bootblock (`init.bin`)** (`8 KiB - 16 B`) |
 | `0x3FFF0` | `0xFFFFFFF0` | `0xF000:0xFFF0` | **Hardware Reset Vector** (`16 B`: `jmp 0xF000:0xE000`) |
 
@@ -151,7 +150,7 @@ The build places `romstage.bin` at offset `0` (`4 GiB - FLASH_SIZE`) and anchors
 At the completion of Boot Firmware initialization, control is transferred to the payload in Shadow RAM:
 - **CPU Mode:** 16-bit Real Mode
 - **Entry Point (`CS:IP`):** `0xF000:0x000C` (in write-protected Shadow RAM)
-- **Signature (`0xF000:0x0000`):** Must match 12 ASCII bytes `"IPO_BIOS"` or `"IPO_Boot_Firmware"`
+- **Signature (`0xF000:0x0000`):** Must match 12 ASCII bytes `"IPO_BIOS"`
 - **Segments (`DS, ES, SS`):** `0x0000`
 - **Stack (`SS:SP`):** `0x0000:0x7C00` (grows downward)
 - **Interrupts (`IF`):** `0` (`cli`, disabled until IVT is registered by bios)

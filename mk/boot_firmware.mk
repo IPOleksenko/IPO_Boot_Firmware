@@ -22,10 +22,6 @@ $(BIN)/reset.bin: $(SRC)/reset.asm $(INC)/contract.inc FORCE
 	@mkdir -p $(BIN)
 	$(ASM) $(ASM_FLAGS) $(SRC)/reset.asm -o $@
 
-$(BIN)/payload.bin: $(SRC)/payload.asm $(INC)/contract.inc $(SRC)/assets/vga_dac.bin $(SRC)/assets/font8x16.bin FORCE
-	@mkdir -p $(BIN)
-	$(ASM) $(ASM_FLAGS) $(SRC)/payload.asm -o $@
-
 # 32-bit Flash-XIP romstage objects
 $(BIN)/romstage_entry.o: $(SRC)/romstage_entry.asm FORCE
 	@mkdir -p $(BIN)
@@ -50,14 +46,10 @@ $(BIN)/romstage.bin: $(BIN)/romstage.elf FORCE
 		exit 1; \
 	fi
 
-# Build flash image (set EMPTY_SLOT=1 to leave the 56 KiB bank blank)
-EMPTY_SLOT ?= 0
-PAYLOAD_ARG := $(if $(filter 1,$(EMPTY_SLOT)),,--payload $(BIN)/payload.bin)
-PAYLOAD_DEP := $(if $(filter 1,$(EMPTY_SLOT)),,$(BIN)/payload.bin)
-
-$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py $(PAYLOAD_DEP) FORCE
+# Build flash image with 32-bit Flash-XIP romstage and blank 0xFF 56 KiB slot
+$(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py FORCE
 	@mkdir -p $(BUILD)
-	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin $(PAYLOAD_ARG)
+	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin
 
 FORCE:
 

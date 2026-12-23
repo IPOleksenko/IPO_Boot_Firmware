@@ -6,8 +6,8 @@ LD      := ld
 OBJCOPY := objcopy
 QEMU    := qemu-system-i386
 
-# Flash chip geometry (default 4 MiB SPI flash; 256 KiB for parallel EEPROM)
-FLASH_SIZE  ?= 4MiB
+# Flash chip geometry (default smallest allowed power-of-2 ROM size: 128 KiB)
+FLASH_SIZE  ?= 128KiB
 
 # Project directories
 

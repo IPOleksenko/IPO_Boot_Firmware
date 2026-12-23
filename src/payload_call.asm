@@ -266,13 +266,6 @@ shadow_trampoline:
     mov     bx, FW_ENTRY_OFF
     je      .tramp_check_copy
 
-    mov     si, TRAMP_ADDR(tramp_magic_boot_firmware)
-    xor     di, di
-    mov     cx, 18
-    repe    cmpsb
-    mov     bx, 0x0014
-    je      .tramp_check_copy
-
     mov     si, TRAMP_ADDR(tramp_msg_fw_invalid)
     call    .tramp_serial_print
     call    .tramp_vga_print
@@ -498,5 +491,4 @@ tramp_msg_fw_invalid   db "[IPO_Boot_Firmware] ERROR: BIOS magic header mismatch
 tramp_msg_verify_fail  db "[IPO_Boot_Firmware] ERROR: Shadow RAM copy verification mismatch!", 10, 0
 tramp_msg_halted       db "[IPO_Boot_Firmware] System halted.", 10, 0
 tramp_magic_bios db "IPO_BIOS", 0, 0, 0, 0
-tramp_magic_boot_firmware  db "IPO_Boot_Firmware", 0
 shadow_trampoline_end:

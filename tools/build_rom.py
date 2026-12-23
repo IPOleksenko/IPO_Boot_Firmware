@@ -3,7 +3,7 @@
 
 Layout for FLASH_SIZE >= 128 KiB (power of 2, < 4 GiB, e.g. 128 KiB..2 GiB):
   - [0x00000000 .. romstage_size)     : 32-bit Flash-XIP romstage (phys 4 GiB - FLASH_SIZE)
-  - [flash_size - 65536 .. -8192)     : 56 KiB bank slot (0xFF blank, or diagnostic payload.bin)
+  - [flash_size - 65536 .. -8192)     : 56 KiB blank flash slot (0xFF)
   - [flash_size - 8192 .. -16)        : 8 KiB 16-bit bootblock init.bin (0xF000:0xE000..0xFFEF)
   - [flash_size - 16 .. flash_size)   : 16 B hardware reset vector reset.bin (0xFFFFFFF0)
 """
@@ -12,8 +12,6 @@ import argparse
 import os
 import struct
 import sys
-
-PAYLOAD_MAGIC = b"IPO_Boot_Firmware\x00"
 
 
 def parse_size(val):
@@ -48,12 +46,7 @@ def main():
     parser.add_argument("init_bin", help="16-bit Bootblock init.bin")
     parser.add_argument("reset_bin", help="16-byte x86 reset.bin")
     parser.add_argument("output_rom", help="Output boot_firmware.bin path")
-    parser.add_argument("--romstage", default=None, help="Optional 32-bit Flash-XIP romstage.bin")
-    parser.add_argument(
-        "--payload",
-        default=None,
-        help="Optional IPO_Boot_Firmware diagnostic payload.bin",
-    )
+    parser.add_argument("--romstage", required=True, help="32-bit Flash-XIP romstage.bin")
     args = parser.parse_args()
 
     try:
@@ -62,11 +55,8 @@ def main():
         print(f"ERROR: Invalid FLASH_SIZE '{args.flash_size}': {e}", file=sys.stderr)
         sys.exit(1)
 
-    if flash_size < 131072 and args.romstage:
-        print(f"ERROR: FLASH_SIZE must be >= 128KiB when 32-bit romstage is enabled, got {flash_size} B", file=sys.stderr)
-        sys.exit(1)
-    if flash_size < 65536:
-        print(f"ERROR: FLASH_SIZE must be at least 64KiB, got {flash_size} B", file=sys.stderr)
+    if flash_size < 131072:
+        print(f"ERROR: FLASH_SIZE must be at least 128KiB, got {flash_size} B", file=sys.stderr)
         sys.exit(1)
     if flash_size >= 0x100000000 or (flash_size & (flash_size - 1)) != 0:
         print(f"ERROR: FLASH_SIZE ({flash_size}) must be a power of 2 < 4 GiB!", file=sys.stderr)
@@ -83,36 +73,18 @@ def main():
 
     rom = bytearray(b"\xFF" * flash_size)
 
-    romstage_paddr = 0
-    romstage_size = 0
-    if args.romstage:
-        if not os.path.isfile(args.romstage):
-            print(f"ERROR: romstage binary '{args.romstage}' not found!", file=sys.stderr)
-            sys.exit(1)
-        with open(args.romstage, "rb") as f:
-            rs_data = f.read()
-        romstage_size = len(rs_data)
-        if romstage_size > fw_offset:
-            print(f"ERROR: romstage ({romstage_size} bytes) exceeds space below 0xFFFF0000 ({fw_offset} bytes)!", file=sys.stderr)
-            sys.exit(1)
-        rom[0:romstage_size] = rs_data
-        romstage_paddr = flash_phys_base
-        print(f"[build_rom] Placed 32-bit romstage: {args.romstage} ({romstage_size} bytes) at phys 0x{romstage_paddr:08X}")
-
-    if args.payload:
-        if not os.path.isfile(args.payload):
-            print(f"ERROR: Payload '{args.payload}' not found!", file=sys.stderr)
-            sys.exit(1)
-        with open(args.payload, "rb") as f:
-            payload_data = f.read()
-        if not payload_data.startswith(PAYLOAD_MAGIC):
-            print("ERROR: Payload missing 'IPO_Boot_Firmware' signature!", file=sys.stderr)
-            sys.exit(1)
-        if len(payload_data) > bank_fw_max:
-            print(f"ERROR: Payload '{args.payload}' ({len(payload_data)} B) exceeds 56 KiB slot ({bank_fw_max} B)!", file=sys.stderr)
-            sys.exit(1)
-        rom[fw_offset:fw_offset + len(payload_data)] = payload_data
-        print(f"[build_rom] Placed diagnostic payload: {args.payload} ({len(payload_data)} B) at offset 0x{fw_offset:08X}")
+    if not os.path.isfile(args.romstage):
+        print(f"ERROR: romstage binary '{args.romstage}' not found!", file=sys.stderr)
+        sys.exit(1)
+    with open(args.romstage, "rb") as f:
+        rs_data = f.read()
+    romstage_size = len(rs_data)
+    if romstage_size > fw_offset:
+        print(f"ERROR: romstage ({romstage_size} bytes) exceeds space below 0xFFFF0000 ({fw_offset} bytes)!", file=sys.stderr)
+        sys.exit(1)
+    rom[0:romstage_size] = rs_data
+    romstage_paddr = flash_phys_base
+    print(f"[build_rom] Placed 32-bit romstage: {args.romstage} ({romstage_size} bytes) at phys 0x{romstage_paddr:08X}")
 
     if not os.path.isfile(args.init_bin):
         print(f"ERROR: Init binary '{args.init_bin}' not found!", file=sys.stderr)
