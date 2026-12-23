@@ -1,7 +1,7 @@
 # Boot Firmware image rules
 
-# Physical XIP base address (4 GiB - FLASH_SIZE) for 32-bit romstage
-ROMSTAGE_BASE := $(shell python3 -c "import sys; sys.path.insert(0, '$(TOOLS)'); import build_rom; print(hex(0x100000000 - build_rom.parse_size('$(FLASH_SIZE)')))")
+# Fixed physical XIP base address (4 GiB - 128 KiB) for 32-bit romstage
+ROMSTAGE_BASE := 0xfffe0000
 
 # Bootblock sources included by init.asm
 INIT_SRCS := $(SRC)/init.asm \
@@ -50,10 +50,10 @@ $(BIN)/romstage.bin: $(BIN)/romstage.elf FORCE
 		exit 1; \
 	fi
 
-# Build flash image with 32-bit Flash-XIP romstage and blank 0xFF 56 KiB slot
+# Build fixed 128 KiB flash image with 32-bit Flash-XIP romstage and blank 0xFF 56 KiB slot
 $(BOOT_FIRMWARE_BIN): $(BIN)/init.bin $(BIN)/reset.bin $(BIN)/romstage.bin $(TOOLS)/build_rom.py FORCE
 	@mkdir -p $(BUILD)
-	python3 $(TOOLS)/build_rom.py "$(FLASH_SIZE)" $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin
+	python3 $(TOOLS)/build_rom.py $(BIN)/init.bin $(BIN)/reset.bin $@ --romstage $(BIN)/romstage.bin
 
 FORCE:
 

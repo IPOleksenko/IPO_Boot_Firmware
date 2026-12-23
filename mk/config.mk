@@ -6,8 +6,8 @@ LD      := ld
 OBJCOPY := objcopy
 QEMU    := qemu-system-i386
 
-# Flash chip geometry (default smallest allowed power-of-2 ROM size: 128 KiB)
-FLASH_SIZE  ?= 128KiB
+# Fixed minimal ROM size accepted by real flash chips and emulators: 128 KiB (0xFFFE0000..0xFFFFFFFF)
+ROM_SIZE_BYTES := 131072
 
 # Project directories
 

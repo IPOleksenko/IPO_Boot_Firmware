@@ -6,7 +6,7 @@ Independent bare-metal x86 Boot Firmware (Reset Vector Initializer) for PC-AT co
 
 ## 📋 Architecture & Boot Flow
 
-`IPO_Boot_Firmware` serves as the initial entry point for the bare-metal x86 boot process. It executes directly from the CPU hardware reset vector (`0xFFFFFFF0`, mapped to `0xF000:0xFFF0` in real mode) in a configurable Flash image (`FLASH_SIZE`, `128 KiB` by default).
+`IPO_Boot_Firmware` serves as the initial entry point for the bare-metal x86 boot process. It executes directly from the CPU hardware reset vector (`0xFFFFFFF0`, mapped to `0xF000:0xFFF0` in real mode) in a single fixed `128 KiB` (`131,072` B) Flash image mapped to `0xFFFE0000..0xFFFFFFFF`.
 
 ```text
 CPU Hardware Reset (CS:IP = F000:FFF0, Phys: 0xFFFFFFF0)
@@ -81,22 +81,15 @@ Additional `make run` variables supported in `mk/config.mk`:
 - `DISK=path/to/secondary.img` (optional secondary IDE disk for `DRIVE_TYPE=ide`; also auto-detects `disks/disk.img` or `disk.img` next to `OS`)
 - `QEMU_EXTRA="..."` (extra arguments passed directly to `qemu-system-i386`)
 
-### Packaging for Physical Hardware & SPI Flash
-`make` generates a single unified binary `build/boot_firmware.bin` ready for physical hardware. Standard IEC suffixes (`GiB`, `MiB`, `KiB`, `B`) and hexadecimal byte counts are supported:
+### Flashing to Larger Chips
+`make` produces a single fixed `128 KiB` (`131,072` B) image (`build/boot_firmware.bin`) mapped to the top of the 4 GiB address space (`0xFFFE0000..0xFFFFFFFF`). Because the image is anchored at `0xFFFFFFFF`, no recompilation is needed for larger chips:
+- Flash it directly at offset `chip_size - 131072` (for example `0x3E0000` on a `4 MiB` chip), **or**
+- Prepend `chip_size - 131072` bytes of `0xFF` when using a full-chip writer such as `flashrom -w`:
 ```bash
-# Default build generates the smallest allowed 128 KiB flash image:
-make
-
-# Power-of-two flash sizes supported (< 4 GiB):
-make FLASH_SIZE=128KiB    # Minimal 128 KiB ROM (default)
-make FLASH_SIZE=256KiB    # 256 KiB flash
-make FLASH_SIZE=512KiB    # 512 KiB flash
-make FLASH_SIZE=1MiB      # 1 MiB flash
-make FLASH_SIZE=2MiB      # 2 MiB flash
-make FLASH_SIZE=4MiB      # 4 MiB SPI Flash
-make FLASH_SIZE=8MiB      # 8 MiB SPI Flash
-make FLASH_SIZE=16MiB     # 16 MiB SPI Flash
-make FLASH_SIZE=0x400000  # Hexadecimal byte notation
+python3 -c '
+d = open("build/boot_firmware.bin", "rb").read()
+open("boot_firmware_4m.bin", "wb").write(b"\xFF" * (4 * 1024 * 1024 - len(d)) + d)
+'
 ```
 
 ### 🔊 Audio Configuration
@@ -113,8 +106,8 @@ make run AUDIO=none ...   # Disable audio connection
 
 | File | Size | Description |
 | :--- | :--- | :--- |
-| `build/boot_firmware.bin` | Configurable (`FLASH_SIZE`, min & default `128 KiB` / `131,072 B`) | Single unified ROM image ready for SPI flash programming and QEMU emulation |
-| `build/.bin/romstage.bin` | Flash-XIP (zero `.data`/`.bss`) | 32-bit hardware/MRC initializer mapped at `4 GiB - FLASH_SIZE` |
+| `build/boot_firmware.bin` | `128 KiB` (`131,072 B`) | Fixed ROM image mapped to `0xFFFE0000..0xFFFFFFFF` for QEMU and SPI/parallel flash |
+| `build/.bin/romstage.bin` | `<= 64 KiB` (zero `.data`/`.bss`) | 32-bit Flash-XIP hardware/MRC/VGA initializer mapped at `0xFFFE0000` |
 | `build/.bin/init.bin` | `<= 8 KiB` (`8,176 B` before reset vector) | Compact 16-bit early-init bootblock (`init.asm`, `lpc_early.asm`, `car.asm`, `pic.asm`, `pit.asm`) |
 | `build/.bin/reset.bin` | `16 B` | Assembled x86 Reset Vector (`reset.asm`) |
 
@@ -122,14 +115,14 @@ make run AUDIO=none ...   # Disable audio connection
 
 ## ROM Layout
 
-The build places `romstage.bin` at offset `0` (`4 GiB - FLASH_SIZE`) and anchors the top 64 KiB window relative to the end of `FLASH_SIZE`. For example, with `FLASH_SIZE=256KiB` (`0x40000 B`):
+The fixed `128 KiB` (`0x20000` B) image maps directly to `0xFFFE0000..0xFFFFFFFF`:
 
-| File Offset (`FLASH_SIZE=256KiB`) | Linear Phys (4 GiB Alias) | Real-Mode Alias | Component / Content |
+| File Offset (`128 KiB`) | Linear Phys (4 GiB Alias) | Real-Mode Alias | Component / Content |
 | :--- | :--- | :--- | :--- |
-| `0x00000` | `0xFFFC0000` | — | **32-bit Flash-XIP `romstage.bin`** |
-| `0x30000` | `0xFFFF0000` | `0xF000:0x0000` | **56 KiB Blank Flash Slot** (`0xFF`, target bank for external BIOS) |
-| `0x3E000` | `0xFFFFE000` | `0xF000:0xE000` | **Compact Bootblock (`init.bin`)** (`8 KiB - 16 B`) |
-| `0x3FFF0` | `0xFFFFFFF0` | `0xF000:0xFFF0` | **Hardware Reset Vector** (`16 B`: `jmp 0xF000:0xE000`) |
+| `0x00000` | `0xFFFE0000` | — | **32-bit Flash-XIP `romstage.bin`** (`<= 64 KiB`) |
+| `0x10000` | `0xFFFF0000` | `0xF000:0x0000` | **56 KiB Blank Flash Slot** (`0xFF`, target bank for external BIOS) |
+| `0x1E000` | `0xFFFFE000` | `0xF000:0xE000` | **Compact Bootblock (`init.bin`)** (`8 KiB - 16 B`) |
+| `0x1FFF0` | `0xFFFFFFF0` | `0xF000:0xFFF0` | **Hardware Reset Vector** (`16 B`: `jmp 0xF000:0xE000`) |
 
 ---
 
