@@ -61,7 +61,7 @@ make clean
 # Run Boot Firmware in QEMU
 make run
 
-# Run with a separate BIOS image (build/bios.bin, 256 KiB)
+# Run with a separate BIOS image (256 KiB BIOS ROM image)
 make run BIOS=path/to/bios.bin
 
 # Run with an OS disk image
@@ -82,12 +82,12 @@ Additional `make run` variables supported in `mk/config.mk`:
 - `QEMU_EXTRA="..."` (extra arguments passed directly to `qemu-system-i386`)
 
 ### Flashing to Larger Chips
-`make` produces a single fixed `128 KiB` (`131,072` B) image (`build/boot_firmware.bin`) mapped to the top of the 4 GiB address space (`0xFFFE0000..0xFFFFFFFF`). Because the image is anchored at `0xFFFFFFFF`, no recompilation is needed for larger chips:
+`make` produces a single fixed `128 KiB` (`131,072` B) image (`build/IPO_Boot_Firmware.bin`) mapped to the top of the 4 GiB address space (`0xFFFE0000..0xFFFFFFFF`). Because the image is anchored at `0xFFFFFFFF`, no recompilation is needed for larger chips:
 - Flash it directly at offset `chip_size - 131072` (for example `0x3E0000` on a `4 MiB` chip), **or**
 - Prepend `chip_size - 131072` bytes of `0xFF` when using a full-chip writer such as `flashrom -w`:
 ```bash
 python3 -c '
-d = open("build/boot_firmware.bin", "rb").read()
+d = open("build/IPO_Boot_Firmware.bin", "rb").read()
 open("boot_firmware_4m.bin", "wb").write(b"\xFF" * (4 * 1024 * 1024 - len(d)) + d)
 '
 ```
@@ -106,7 +106,7 @@ make run AUDIO=none ...   # Disable audio connection
 
 | File | Size | Description |
 | :--- | :--- | :--- |
-| `build/boot_firmware.bin` | `128 KiB` (`131,072 B`) | Fixed ROM image mapped to `0xFFFE0000..0xFFFFFFFF` for QEMU and SPI/parallel flash |
+| `build/IPO_Boot_Firmware.bin` | `128 KiB` (`131,072 B`) | Fixed ROM image mapped to `0xFFFE0000..0xFFFFFFFF` for QEMU and SPI/parallel flash |
 | `build/.bin/romstage.bin` | `<= 64 KiB` (zero `.data`/`.bss`) | 32-bit Flash-XIP hardware/MRC/VGA initializer mapped at `0xFFFE0000` |
 | `build/.bin/init.bin` | `<= 8 KiB` (`8,176 B` before reset vector) | Compact 16-bit early-init bootblock (`init.asm`, `lpc_early.asm`, `car.asm`, `pic.asm`, `pit.asm`) |
 | `build/.bin/reset.bin` | `16 B` | Assembled x86 Reset Vector (`reset.asm`) |

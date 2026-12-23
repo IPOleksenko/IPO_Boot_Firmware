@@ -19,7 +19,7 @@ TOOLS   := tools
 
 # Output image
 
-BOOT_FIRMWARE_BIN := $(BUILD)/boot_firmware.bin
+BOOT_FIRMWARE_BIN := $(BUILD)/IPO_Boot_Firmware.bin
 TARGET_ROM  := $(BOOT_FIRMWARE_BIN)
 
 # Compiler and assembler flags

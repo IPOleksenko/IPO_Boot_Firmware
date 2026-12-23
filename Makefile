@@ -3,7 +3,7 @@
 .DEFAULT_GOAL := all
 
 include mk/config.mk
-include mk/boot_firmware.mk
+include mk/build.mk
 include mk/run.mk
 include mk/clean.mk
 

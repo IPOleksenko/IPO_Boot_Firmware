@@ -24,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build fixed 128 KiB IPO_Boot_Firmware binary image")
     parser.add_argument("init_bin", help="16-bit Bootblock init.bin")
     parser.add_argument("reset_bin", help="16-byte x86 reset.bin")
-    parser.add_argument("output_rom", help="Output boot_firmware.bin path")
+    parser.add_argument("output_rom", help="Output IPO_Boot_Firmware.bin path")
     parser.add_argument("--romstage", required=True, help="32-bit Flash-XIP romstage.bin")
     args = parser.parse_args()
 
